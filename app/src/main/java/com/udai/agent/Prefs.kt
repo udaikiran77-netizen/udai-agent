@@ -17,13 +17,13 @@ object Prefs {
         prefs(ctx).edit().putString("gemini_key", key.trim()).apply()
 
     fun accent(ctx: Context): String =
-        prefs(ctx).getString("accent", "Tomato") ?: "Tomato"
+        prefs(ctx).getString("accent", "Blue") ?: "Blue"
 
     fun setAccent(ctx: Context, name: String) =
         prefs(ctx).edit().putString("accent", name).apply()
 
     fun darkTheme(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("dark_theme", true)
+        prefs(ctx).getBoolean("dark_theme", false)
 
     fun setDarkTheme(ctx: Context, dark: Boolean) =
         prefs(ctx).edit().putBoolean("dark_theme", dark).apply()

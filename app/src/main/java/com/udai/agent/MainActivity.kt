@@ -15,11 +15,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,13 +49,13 @@ import java.util.Locale
 data class ChatMsg(val fromUser: Boolean, val text: String, val action: String? = null)
 
 val AccentOptions = linkedMapOf(
-    "Tomato" to Color(0xFFFF6347),
-    "Blue" to Color(0xFF2F7BFF),
-    "Green" to Color(0xFF35C759),
-    "Purple" to Color(0xFF9B5BFF),
-    "Orange" to Color(0xFFFF9F2E)
+    "Blue" to Color(0xFF0B57D0),
+    "Green" to Color(0xFF188038),
+    "Purple" to Color(0xFF7C4DFF),
+    "Orange" to Color(0xFFE8710A),
+    "Tomato" to Color(0xFFFF6347)
 )
-private val GreenOk = Color(0xFF2FBF71)
+private val GreenOk = Color(0xFF188038)
 
 class MainActivity : ComponentActivity() {
     private var openMicTrigger by mutableIntStateOf(0)
@@ -95,16 +98,20 @@ fun UdaiAgentApp(openMicTrigger: Int) {
     var dark by remember { mutableStateOf(Prefs.darkTheme(ctx)) }
     var ttsOn by remember { mutableStateOf(Prefs.ttsOn(ctx)) }
     var voiceLang by remember { mutableStateOf(Prefs.voiceLang(ctx)) }
-    val accent = AccentOptions[accentName] ?: AccentOptions.getValue("Tomato")
-    val bg = if (dark) Color(0xFF000000) else Color(0xFFF2F2F5)
-    val card = if (dark) Color(0xFF171717) else Color(0xFFFFFFFF)
-    val cardInner = if (dark) Color(0xFF232323) else Color(0xFFECECF0)
-    val textMain = if (dark) Color(0xFFF2F2F2) else Color(0xFF16161A)
-    val textDim = if (dark) Color(0xFF9A9AA3) else Color(0xFF6B6B74)
+    val accent = AccentOptions[accentName] ?: AccentOptions.getValue("Blue")
+
+    // Pixel / Material You palette (approved design: light, glassy halka feel, no heavy blur)
+    val bg = if (dark) Color(0xFF131314) else Color(0xFFFFFFFF)
+    val surface = if (dark) Color(0xFF1E1F20) else Color(0xFFF1F3F4)
+    val border = if (dark) Color(0xFF3C4043) else Color(0xFFDADCE0)
+    val textMain = if (dark) Color(0xFFE3E3E3) else Color(0xFF1F1F1F)
+    val textDim = if (dark) Color(0xFF9AA0A6) else Color(0xFF5F6368)
+    val actionBg = if (dark) Color(0xFF1E3A2A) else Color(0xFFE6F4EA)
+    val actionText = if (dark) Color(0xFF7BD88F) else Color(0xFF137333)
 
     var messages by remember {
         mutableStateOf(
-            listOf(ChatMsg(false, "Namaste Udai! Main tumhara agent hoon. Bolo ya likho — YouTube kholoon, video chalaoon, call lagaoon?"))
+            listOf(ChatMsg(false, "Namaste! Main Udai Agent hoon. Kaise madad kar sakta hoon?"))
         )
     }
     var input by remember { mutableStateOf("") }
@@ -115,7 +122,7 @@ fun UdaiAgentApp(openMicTrigger: Int) {
     var a11yOn by remember { mutableStateOf(isAccessibilityOn(ctx)) }
     var torchOn by remember { mutableStateOf(false) }
 
-    // ---------- TTS (fixed init: the callback uses the created engine itself) ----------
+    // ---------- TTS ----------
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
     DisposableEffect(Unit) {
         var engine: TextToSpeech? = null
@@ -250,8 +257,9 @@ fun UdaiAgentApp(openMicTrigger: Int) {
             if (screen == 0) {
                 ChatScreen(
                     ctx = ctx,
-                    accent = accent, card = card, cardInner = cardInner,
+                    accent = accent, surface = surface, border = border,
                     textMain = textMain, textDim = textDim,
+                    actionBg = actionBg, actionText = actionText,
                     messages = messages, input = input,
                     onInputChange = { input = it },
                     busy = busy, listening = listening, partial = partial,
@@ -259,6 +267,7 @@ fun UdaiAgentApp(openMicTrigger: Int) {
                     onOpenPrefs = { screen = 1 },
                     onSend = { val t = input; input = ""; handleCommand(t) },
                     onMic = { speech.start(Prefs.voiceLang(ctx)) },
+                    onTool = { tool -> handleCommand(tool) },
                     onChip = { chip ->
                         when (chip) {
                             "youtube" -> handleCommand("YouTube kholo")
@@ -280,7 +289,7 @@ fun UdaiAgentApp(openMicTrigger: Int) {
             } else {
                 PreferencesScreen(
                     ctx = ctx,
-                    accent = accent, card = card, cardInner = cardInner,
+                    accent = accent, surface = surface, border = border,
                     textMain = textMain, textDim = textDim,
                     accentName = accentName,
                     onAccentChange = { name -> accentName = name; Prefs.setAccent(ctx, name) },
@@ -358,13 +367,15 @@ fun UdaiAgentApp(openMicTrigger: Int) {
 @Composable
 fun ChatScreen(
     ctx: Context,
-    accent: Color, card: Color, cardInner: Color, textMain: Color, textDim: Color,
+    accent: Color, surface: Color, border: Color, textMain: Color, textDim: Color,
+    actionBg: Color, actionText: Color,
     messages: List<ChatMsg>,
     input: String, onInputChange: (String) -> Unit,
     busy: Boolean, listening: Boolean, partial: String,
     serviceOn: Boolean, a11yOn: Boolean,
     onOpenPrefs: () -> Unit, onSend: () -> Unit, onMic: () -> Unit,
-    onChip: (String) -> Unit, onSetupA11y: () -> Unit, onSetupService: () -> Unit
+    onTool: (String) -> Unit, onChip: (String) -> Unit,
+    onSetupA11y: () -> Unit, onSetupService: () -> Unit
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size) {
@@ -373,85 +384,90 @@ fun ChatScreen(
     val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
     val setupDone = micGranted && a11yOn && serviceOn
+    var menuOpen by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        // Header
-        Surface(color = card, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_launcher_foreground),
-                    contentDescription = "Udai Agent logo",
-                    modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text("Udai Agent", color = textMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("Tumhara personal agent", color = textDim, fontSize = 11.sp)
-                }
-                Spacer(Modifier.weight(1f))
-                Surface(
-                    color = if (serviceOn) GreenOk else Color(0xFF55555E),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text(
-                        if (serviceOn) "● Agent ON" else "○ Agent OFF",
-                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-                IconButton(onClick = onOpenPrefs) {
-                    Icon(Icons.Filled.Settings, contentDescription = "App Preferences", tint = accent)
-                }
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        // Slim flat header (approved design)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = "Udai Agent logo",
+                modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.Black)
+            )
+            Spacer(Modifier.width(9.dp))
+            Text("Udai Agent", color = textMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (serviceOn) "● ON" else "○ OFF",
+                color = if (serviceOn) GreenOk else textDim,
+                fontSize = 13.sp, fontWeight = FontWeight.Bold
+            )
+            IconButton(onClick = onOpenPrefs) {
+                Icon(Icons.Filled.Settings, contentDescription = "App Preferences", tint = textDim)
             }
         }
 
-        // Setup checklist (FoneClaw-style onboarding)
+        // Compact setup card (sirf jab setup baaki ho)
         if (!setupDone) {
-            Spacer(Modifier.height(10.dp))
-            Surface(color = card, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text("Setup pura karo", color = textMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Spacer(Modifier.height(6.dp))
-                    SetupRow("Mic permission", micGranted, textMain, textDim, null)
-                    SetupRow("Screen Control (YouTube auto-play ke liye)", a11yOn, textMain, textDim) { onSetupA11y() }
-                    SetupRow("Hamesha ON mode", serviceOn, textMain, textDim) { onSetupService() }
+            Surface(color = surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    SetupRow("Mic permission", micGranted, textMain, textDim, accent, null)
+                    SetupRow("Screen Control (YouTube auto-play)", a11yOn, textMain, textDim, accent) { onSetupA11y() }
+                    SetupRow("Hamesha ON mode", serviceOn, textMain, textDim, accent) { onSetupService() }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        // Messages
+        // Conversation — poori screen bharti hai, koi khali gap nahi
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+            contentPadding = PaddingValues(vertical = 4.dp)
         ) {
             items(messages) { m ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start
-                ) {
-                    Surface(
-                        color = if (m.fromUser) accent else card,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.widthIn(max = 310.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(11.dp)) {
-                            Text(m.text, color = if (m.fromUser) Color.White else textMain, fontSize = 15.sp)
+                if (m.fromUser) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Surface(
+                            color = accent,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.widthIn(max = 300.dp)
+                        ) {
+                            Text(
+                                m.text, color = Color.White, fontSize = 15.sp,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_launcher_foreground),
+                            contentDescription = null,
+                            modifier = Modifier.size(27.dp).clip(CircleShape).background(Color.Black)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Column(modifier = Modifier.widthIn(max = 300.dp)) {
+                            Surface(color = surface, shape = RoundedCornerShape(20.dp)) {
+                                Text(
+                                    m.text, color = textMain, fontSize = 15.sp,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                                )
+                            }
                             if (m.action != null) {
-                                Spacer(Modifier.height(7.dp))
-                                Surface(color = cardInner, shape = RoundedCornerShape(12.dp)) {
+                                Spacer(Modifier.height(5.dp))
+                                Surface(color = actionBg, shape = RoundedCornerShape(50)) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = GreenOk, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(m.action, color = textMain, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = actionText, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(m.action, color = actionText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
@@ -472,23 +488,44 @@ fun ChatScreen(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-
-        // Quick action chips
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            QuickChip("YouTube", Icons.Filled.SmartDisplay, card, textMain, Modifier.weight(1f)) { onChip("youtube") }
-            QuickChip("WhatsApp", Icons.Filled.Chat, card, textMain, Modifier.weight(1f)) { onChip("whatsapp") }
-            QuickChip("Call", Icons.Filled.Call, card, textMain, Modifier.weight(1f)) { onChip("call") }
-            QuickChip("Alarm", Icons.Filled.Alarm, card, textMain, Modifier.weight(1f)) { onChip("alarm") }
-            QuickChip("Torch", Icons.Filled.FlashlightOn, card, textMain, Modifier.weight(1f)) { onChip("torch") }
+        // Shortcut chips — input ke seedha upar
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ShortcutChip("YouTube", Icons.Filled.SmartDisplay, surface, border, textMain) { onChip("youtube") }
+            ShortcutChip("WhatsApp", Icons.Filled.Chat, surface, border, textMain) { onChip("whatsapp") }
+            ShortcutChip("Call", Icons.Filled.Call, surface, border, textMain) { onChip("call") }
+            ShortcutChip("Alarm", Icons.Filled.Alarm, surface, border, textMain) { onChip("alarm") }
+            ShortcutChip("Torch", Icons.Filled.FlashlightOn, surface, border, textMain) { onChip("torch") }
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        // Input bar
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(color = card, shape = RoundedCornerShape(28.dp), modifier = Modifier.weight(1f)) {
+        // Pill input bar (Gemini style) + blue voice button
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 12.dp)
+        ) {
+            Surface(color = surface, shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.Add, contentDescription = "Tools", tint = textDim)
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Screenshot lo") },
+                                onClick = { menuOpen = false; onTool("screenshot lo") }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Screen par kya hai padho") },
+                                onClick = { menuOpen = false; onTool("screen par kya hai") }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Neeche scroll karo") },
+                                onClick = { menuOpen = false; onTool("scroll karo") }
+                            )
+                        }
+                    }
                     TextField(
                         value = input,
                         onValueChange = onInputChange,
@@ -505,19 +542,25 @@ fun ChatScreen(
                         ),
                         singleLine = true
                     )
-                    IconButton(onClick = onSend) {
-                        Icon(Icons.Filled.Send, contentDescription = "Send", tint = accent)
+                    if (input.isNotBlank()) {
+                        IconButton(onClick = onSend) {
+                            Icon(Icons.Filled.Send, contentDescription = "Send", tint = accent)
+                        }
+                    } else {
+                        IconButton(onClick = onMic) {
+                            Icon(Icons.Filled.Mic, contentDescription = "Voice", tint = textDim)
+                        }
                     }
                 }
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(9.dp))
             Surface(
-                color = if (listening) Color(0xFFE23A1E) else accent,
+                color = if (listening) Color(0xFFD93025) else accent,
                 shape = CircleShape,
-                modifier = Modifier.size(56.dp).clickable { onMic() }
+                modifier = Modifier.size(52.dp).clickable { onMic() }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Mic, contentDescription = "Bolkar command do", tint = Color.White, modifier = Modifier.size(26.dp))
+                    Icon(Icons.Filled.Mic, contentDescription = "Bolkar command do", tint = Color.White, modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -525,39 +568,39 @@ fun ChatScreen(
 }
 
 @Composable
-fun SetupRow(label: String, done: Boolean, textMain: Color, textDim: Color, onAction: (() -> Unit)?) {
+fun SetupRow(label: String, done: Boolean, textMain: Color, textDim: Color, accent: Color, onAction: (() -> Unit)?) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
     ) {
         Icon(
             if (done) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
             contentDescription = null,
             tint = if (done) GreenOk else textDim,
-            modifier = Modifier.size(17.dp)
+            modifier = Modifier.size(16.dp)
         )
-        Spacer(Modifier.width(8.dp))
-        Text(label, color = textMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(7.dp))
+        Text(label, color = textMain, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
         if (!done && onAction != null) {
-            TextButton(onClick = onAction) { Text("ON karo", fontSize = 12.sp) }
+            TextButton(onClick = onAction) { Text("ON karo", fontSize = 12.sp, color = accent) }
         }
     }
 }
 
 @Composable
-fun QuickChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, card: Color, textMain: Color, modifier: Modifier, onClick: () -> Unit) {
+fun ShortcutChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, surface: Color, border: Color, textMain: Color, onClick: () -> Unit) {
     Surface(
-        color = card,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.clickable { onClick() }
+        color = surface,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.border(1.dp, border, RoundedCornerShape(50)).clickable { onClick() }
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 9.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = label, tint = textMain, modifier = Modifier.size(21.dp))
-            Spacer(Modifier.height(3.dp))
-            Text(label, color = textMain, fontSize = 11.sp)
+            Icon(icon, contentDescription = label, tint = textMain, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = textMain, fontSize = 13.sp)
         }
     }
 }
@@ -565,7 +608,7 @@ fun QuickChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVect
 @Composable
 fun PreferencesScreen(
     ctx: Context,
-    accent: Color, card: Color, cardInner: Color, textMain: Color, textDim: Color,
+    accent: Color, surface: Color, border: Color, textMain: Color, textDim: Color,
     accentName: String, onAccentChange: (String) -> Unit,
     dark: Boolean, onDarkChange: (Boolean) -> Unit,
     ttsOn: Boolean, onTtsChange: (Boolean) -> Unit,
@@ -586,70 +629,70 @@ fun PreferencesScreen(
     LaunchedEffect(Unit) { onRefreshA11y() }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(12.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = textMain)
                 }
-                Text("App Preferences", color = textMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("App Preferences", color = textMain, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
-        // Appearance
         item {
-            PrefCard("🎨 Appearance", card, textMain) {
+            PrefCard("Appearance", surface, textMain) {
                 Text("Accent color", color = textDim, fontSize = 13.sp)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(9.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccentOptions.forEach { (name, color) ->
                         Box(
-                            modifier = Modifier.size(38.dp).clip(CircleShape).background(color)
+                            modifier = Modifier.size(36.dp).clip(CircleShape).background(color)
                                 .clickable { onAccentChange(name) },
                             contentAlignment = Alignment.Center
                         ) {
                             if (name == accentName) {
-                                Icon(Icons.Filled.Check, contentDescription = name, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Filled.Check, contentDescription = name, tint = Color.White, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 PrefSwitchRow("Dark theme", dark, accent, textMain) { onDarkChange(it) }
             }
         }
 
-        // Voice
         item {
-            PrefCard("🎤 Voice", card, textMain) {
+            PrefCard("Voice", surface, textMain) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Bolne ki bhasha", color = textMain, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    LangChip("Hindi", voiceLang == "hi", accent) { onVoiceLangChange("hi") }
+                    LangChip("Hindi", voiceLang == "hi", accent, surface, textMain) { onVoiceLangChange("hi") }
                     Spacer(Modifier.width(8.dp))
-                    LangChip("English", voiceLang == "en", accent) { onVoiceLangChange("en") }
+                    LangChip("English", voiceLang == "en", accent, surface, textMain) { onVoiceLangChange("en") }
                 }
-                Spacer(Modifier.height(6.dp))
                 PrefSwitchRow("Jawab bolkar sunao (TTS)", ttsOn, accent, textMain) { onTtsChange(it) }
             }
         }
 
-        // Agent
         item {
-            PrefCard("🤖 Agent", card, textMain) {
+            PrefCard("Agent", surface, textMain) {
                 PrefSwitchRow("Hamesha ON mode", serviceOn, accent, textMain) { onServiceChange(it) }
                 Text("Notification se agent hamesha ek tap door rahega", color = textDim, fontSize = 12.sp)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Screen Control", color = textMain, fontSize = 14.sp)
                         Text("YouTube auto-play, screenshot, scroll ke liye", color = textDim, fontSize = 12.sp)
                     }
-                    Surface(color = if (a11yOn) GreenOk else Color(0xFF55555E), shape = RoundedCornerShape(50)) {
+                    Surface(color = if (a11yOn) actionBgLight() else surface, shape = RoundedCornerShape(50)) {
                         Text(
                             if (a11yOn) "Enabled ●" else "OFF",
-                            color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            color = if (a11yOn) Color(0xFF137333) else textDim,
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
@@ -660,16 +703,14 @@ fun PreferencesScreen(
                         shape = RoundedCornerShape(20.dp)
                     ) { Text("Settings", color = Color.White, fontSize = 12.sp) }
                 }
-                Spacer(Modifier.height(6.dp))
                 PrefSwitchRow("Auto update check (app khulne par)", autoUpdate, accent, textMain) {
                     autoUpdate = it; Prefs.setAutoUpdate(ctx, it)
                 }
             }
         }
 
-        // Gemini API
         item {
-            PrefCard("✨ Gemini API", card, textMain) {
+            PrefCard("Gemini API", surface, textMain) {
                 Text("API Key", color = textDim, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -681,11 +722,11 @@ fun PreferencesScreen(
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = textMain, unfocusedTextColor = textMain,
-                        focusedBorderColor = accent, unfocusedBorderColor = Color.Gray
+                        focusedBorderColor = accent, unfocusedBorderColor = border
                     ),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(50)
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(9.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
@@ -694,7 +735,7 @@ fun PreferencesScreen(
                             apiOk = true
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = RoundedCornerShape(50)
                     ) { Text("Save", color = Color.White) }
                     OutlinedButton(
                         onClick = {
@@ -717,14 +758,14 @@ fun PreferencesScreen(
                             }
                         },
                         enabled = !testing,
-                        shape = RoundedCornerShape(20.dp)
+                        shape = RoundedCornerShape(50)
                     ) { Text("Test API", color = accent) }
                 }
                 if (apiStatus.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         apiStatus,
-                        color = when (apiOk) { true -> GreenOk; false -> Color(0xFFFF5252); null -> textDim },
+                        color = when (apiOk) { true -> GreenOk; false -> Color(0xFFD93025); null -> textDim },
                         fontSize = 12.sp
                     )
                 }
@@ -733,30 +774,25 @@ fun PreferencesScreen(
             }
         }
 
-        // Updates
         item {
-            PrefCard("⬇️ Updates", card, textMain) {
+            PrefCard("Updates", surface, textMain) {
                 Text("Version ${BuildConfig.VERSION_NAME}", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text(
                     if (lastCheck > 0) "Last checked: " + SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(lastCheck))
                     else "Abhi tak check nahi hua",
                     color = textDim, fontSize = 12.sp
                 )
-                Spacer(Modifier.height(8.dp))
-                if (hasUpdate) {
-                    Button(
-                        onClick = onShowUpdate,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Naya update uplabdh hai — Update karo", color = Color.White) }
-                } else {
-                    Button(
-                        onClick = onCheckUpdates,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Check for updates", color = Color.White) }
+                Spacer(Modifier.height(9.dp))
+                Button(
+                    onClick = if (hasUpdate) onShowUpdate else onCheckUpdates,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (hasUpdate) "Naya update uplabdh hai — Update karo" else "Check for updates",
+                        color = Color.White
+                    )
                 }
             }
         }
@@ -765,19 +801,21 @@ fun PreferencesScreen(
             Text(
                 "App Preferences • v${BuildConfig.VERSION_NAME} • AI Assistant",
                 color = textDim, fontSize = 11.sp,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
     }
 }
 
+private fun actionBgLight() = Color(0xFFE6F4EA)
+
 @Composable
-fun PrefCard(title: String, card: Color, textMain: Color, content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = card, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+fun PrefCard(title: String, surface: Color, textMain: Color, content: @Composable ColumnScope.() -> Unit) {
+    Surface(color = surface, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(title, color = textMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
+            Text(title, color = textMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(9.dp))
             content()
         }
     }
@@ -797,21 +835,23 @@ fun PrefSwitchRow(label: String, checked: Boolean, accent: Color, textMain: Colo
                 checkedThumbColor = Color.White,
                 checkedTrackColor = accent,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFF55555E)
+                uncheckedTrackColor = Color(0xFF80868B)
             )
         )
     }
 }
 
 @Composable
-fun LangChip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+fun LangChip(label: String, selected: Boolean, accent: Color, surface: Color, textMain: Color, onClick: () -> Unit) {
     Surface(
-        color = if (selected) accent else Color(0xFF55555E),
+        color = if (selected) accent else surface,
         shape = RoundedCornerShape(50),
         modifier = Modifier.clickable { onClick() }
     ) {
         Text(
-            label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            label,
+            color = if (selected) Color.White else textMain,
+            fontSize = 12.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
         )
     }
