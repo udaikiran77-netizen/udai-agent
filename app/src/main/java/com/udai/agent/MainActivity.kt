@@ -650,6 +650,12 @@ fun PreferencesScreen(
     var apiStatus by remember { mutableStateOf("") }
     var apiOk by remember { mutableStateOf<Boolean?>(null) }
     var testing by remember { mutableStateOf(false) }
+    var fetchedRaw by remember { mutableStateOf(Prefs.fetchedModels(ctx)) }
+    var loadingModels by remember { mutableStateOf(false) }
+    val fetchedList = fetchedRaw.lines().filter { it.isNotBlank() }.map { line ->
+        val p = line.split("\t"); p[0] to p.getOrElse(1) { p[0] }
+    }
+    val modelChoices = if (fetchedList.isNotEmpty()) listOf("Auto" to "Auto") + fetchedList else ModelOptions
     var autoUpdate by remember { mutableStateOf(Prefs.autoUpdate(ctx)) }
     val lastCheck = Prefs.lastUpdateCheck(ctx)
 
@@ -764,7 +770,7 @@ fun PreferencesScreen(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ModelOptions.forEach { (id, label) ->
+                    modelChoices.forEach { (id, label) ->
                         LangChip(label, modelPref == id, accent, surface, textMain) {
                             modelPref = id
                             Prefs.setModel(ctx, id)
@@ -775,8 +781,15 @@ fun PreferencesScreen(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (modelPref == "Auto") "Auto: jo model pehle jawab de, wahi chalega."
-                    else "Sirf yahi model chalega — Test API se pehle check kar lo.",
+                    when {
+                        fetchedList.isNotEmpty() ->
+                            "Ye ${fetchedList.size} models tumhari API key se live aaye hain." +
+                                if (modelPref == "Auto") " Auto: jo model pehle jawab de, wahi chalega."
+                                else " Sirf yahi model chalega — Test API se check kar lo."
+                        modelPref == "Auto" ->
+                            "Auto: jo model pehle jawab de, wahi chalega. Apni key ke asli models dekhne ke liye neeche 'Models load karo' dabao."
+                        else -> "Sirf yahi model chalega — Test API se pehle check kar lo."
+                    },
                     color = textDim, fontSize = 11.sp
                 )
                 Spacer(Modifier.height(9.dp))
@@ -814,6 +827,37 @@ fun PreferencesScreen(
                         shape = RoundedCornerShape(50)
                     ) { Text("Test API", color = accent) }
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        Prefs.setGeminiKey(ctx, keyText)
+                        loadingModels = true
+                        apiStatus = "Models load ho rahe hain..."
+                        apiOk = null
+                        scope.launch {
+                            when (val r = GeminiBrain.listModels(keyText)) {
+                                is ModelsResult.Ok -> {
+                                    val raw = r.models.joinToString("\n") { "${it.first}\t${it.second}" }
+                                    Prefs.setFetchedModels(ctx, raw)
+                                    fetchedRaw = raw
+                                    if (modelPref != "Auto" && r.models.none { it.first == modelPref }) {
+                                        modelPref = "Auto"
+                                        Prefs.setModel(ctx, "Auto")
+                                    }
+                                    apiStatus = "✓ ${r.models.size} models mil gaye — upar se select karo"
+                                    apiOk = true
+                                }
+                                is ModelsResult.Error -> {
+                                    apiStatus = r.message
+                                    apiOk = false
+                                }
+                            }
+                            loadingModels = false
+                        }
+                    },
+                    enabled = !loadingModels,
+                    shape = RoundedCornerShape(50)
+                ) { Text(if (loadingModels) "Load ho raha hai..." else "🔄 Is key ke models load karo", color = accent) }
                 if (apiStatus.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(

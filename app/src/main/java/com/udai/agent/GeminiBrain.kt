@@ -14,6 +14,12 @@ sealed class BrainResult {
     data class Error(val message: String) : BrainResult()
 }
 
+sealed class ModelsResult {
+    /** (modelId, displayName) pairs that support generateContent. */
+    data class Ok(val models: List<Pair<String, String>>) : ModelsResult()
+    data class Error(val message: String) : ModelsResult()
+}
+
 /**
  * Free-form command brain (agent loop: LLM picks ONE tool + param, app executes).
  * v2 fixes over v1: key sent via header, model fallback chain, and REAL error
@@ -72,6 +78,57 @@ For tool actions, reply = a short Hindi confirmation line.
             }
         }
         return BrainResult.Error(lastError)
+    }
+
+    /**
+     * LIVE model list for THIS api key — GET /v1beta/models.
+     * Jo models is key par sach mein available hain, wahi selector mein dikhenge.
+     */
+    suspend fun listModels(apiKey: String): ModelsResult {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return ModelsResult.Error("Pehle API key daalo.")
+        return withContext(Dispatchers.IO) {
+            try {
+                val conn = (URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("x-goog-api-key", key)
+                    connectTimeout = 15000
+                    readTimeout = 20000
+                }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.readText().orEmpty()
+                if (code !in 200..299) {
+                    return@withContext ModelsResult.Error(describeHttpError(code, body))
+                }
+                val arr = JSONObject(body).optJSONArray("models")
+                    ?: return@withContext ModelsResult.Error("Models ki list khaali aayi — key check karo.")
+                val out = ArrayList<Pair<String, String>>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    val methods = m.optJSONArray("supportedGenerationMethods")
+                    var canGenerate = false
+                    if (methods != null) {
+                        for (j in 0 until methods.length()) {
+                            if (methods.optString(j) == "generateContent") canGenerate = true
+                        }
+                    }
+                    if (!canGenerate) continue
+                    val id = m.optString("name").removePrefix("models/")
+                    if (id.isEmpty()) continue
+                    val display = m.optString("displayName").ifEmpty { id }
+                    out.add(id to display)
+                }
+                if (out.isEmpty()) {
+                    ModelsResult.Error("Is key par koi chat model nahi mila.")
+                } else {
+                    ModelsResult.Ok(out)
+                }
+            } catch (e: Exception) {
+                ModelsResult.Error("Network error: ${e.message ?: "internet check karo"}")
+            }
+        }
     }
 
     /** Tiny connectivity test for the Preferences screen — tests the SELECTED model. */

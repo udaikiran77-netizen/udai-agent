@@ -42,6 +42,13 @@ object Prefs {
     fun setModel(ctx: Context, model: String) =
         prefs(ctx).edit().putString("gemini_model", model).apply()
 
+    /** Models fetched live from the user's own API key, stored as "id<TAB>displayName" lines. */
+    fun fetchedModels(ctx: Context): String =
+        prefs(ctx).getString("fetched_models", "") ?: ""
+
+    fun setFetchedModels(ctx: Context, raw: String) =
+        prefs(ctx).edit().putString("fetched_models", raw).apply()
+
     fun ttsOn(ctx: Context): Boolean =
         prefs(ctx).getBoolean("tts_on", true)
 
