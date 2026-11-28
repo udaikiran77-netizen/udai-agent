@@ -100,7 +100,7 @@ For tool actions, reply = a short Hindi confirmation line.
                 val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.bufferedReader()?.readText().orEmpty()
                 if (code !in 200..299) {
-                    return@withContext ModelsResult.Error(describeHttpError(code, body))
+                    return@withContext ModelsResult.Error(failureFromHttp(code, body).message)
                 }
                 val arr = JSONObject(body).optJSONArray("models")
                     ?: return@withContext ModelsResult.Error("Models ki list khaali aayi — key check karo.")
