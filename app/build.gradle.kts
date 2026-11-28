@@ -12,18 +12,26 @@ android {
         applicationId = "com.udai.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.1.2"
     }
 
     signingConfigs {
-        getByName("debug") {}
+        create("stable") {
+            val ksPath = System.getenv("UDAI_KEYSTORE_FILE")
+            if (ksPath != null) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("UDAI_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("UDAI_KEY_ALIAS") ?: "udai"
+                keyPassword = System.getenv("UDAI_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("stable")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
