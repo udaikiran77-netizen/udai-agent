@@ -1,0 +1,61 @@
+package com.udai.agent
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** All user-customizable settings — the 'App Preferences' store. */
+object Prefs {
+    private const val FILE = "agent_prefs"
+
+    fun prefs(ctx: Context): SharedPreferences =
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    fun geminiKey(ctx: Context): String =
+        (prefs(ctx).getString("gemini_key", "") ?: "").trim()
+
+    fun setGeminiKey(ctx: Context, key: String) =
+        prefs(ctx).edit().putString("gemini_key", key.trim()).apply()
+
+    fun accent(ctx: Context): String =
+        prefs(ctx).getString("accent", "Tomato") ?: "Tomato"
+
+    fun setAccent(ctx: Context, name: String) =
+        prefs(ctx).edit().putString("accent", name).apply()
+
+    fun darkTheme(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("dark_theme", true)
+
+    fun setDarkTheme(ctx: Context, dark: Boolean) =
+        prefs(ctx).edit().putBoolean("dark_theme", dark).apply()
+
+    fun ttsOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("tts_on", true)
+
+    fun setTtsOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("tts_on", on).apply()
+
+    /** "hi" or "en" */
+    fun voiceLang(ctx: Context): String =
+        prefs(ctx).getString("voice_lang", "hi") ?: "hi"
+
+    fun setVoiceLang(ctx: Context, lang: String) =
+        prefs(ctx).edit().putString("voice_lang", lang).apply()
+
+    fun autoUpdate(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("auto_update", true)
+
+    fun setAutoUpdate(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("auto_update", on).apply()
+
+    fun serviceOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("service_on", false)
+
+    fun setServiceOn(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("service_on", on).apply()
+
+    fun lastUpdateCheck(ctx: Context): Long =
+        prefs(ctx).getLong("last_update_check", 0L)
+
+    fun setLastUpdateCheck(ctx: Context, t: Long) =
+        prefs(ctx).edit().putLong("last_update_check", t).apply()
+}

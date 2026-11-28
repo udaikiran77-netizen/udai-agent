@@ -1,15 +1,23 @@
 package com.udai.agent
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.Executors
 
 /**
- * Screen-control hands of the agent. Used for scripted flows that plain
- * intents cannot do — v1: after a YouTube search opens, tap the first video.
+ * Screen-control hands of the agent (FoneClaw-style):
+ * YouTube first-video tap, screen text reading, scroll gestures, screenshots.
  */
 class AgentAccessibilityService : AccessibilityService() {
 
@@ -47,19 +55,24 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun tryTapFirstVideo() {
         if (!AgentTasks.youtubePlayPending) return
         val root = rootInActiveWindow
-        if (root == null) {
-            retry()
-            return
-        }
+        if (root == null) { retry(); return }
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
-        val candidates = mutableListOf<AccessibilityNodeInfo>()
-        collectClickable(root, candidates)
-        val target = candidates.firstOrNull { node ->
-            val r = Rect(); node.getBoundsInScreen(r)
-            r.top > (metrics.heightPixels * 0.18) &&
-                r.width() > screenW * 0.55 &&
-                r.height() in 120..700
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        collectClickable(root, nodes)
+
+        fun bounds(n: AccessibilityNodeInfo): Rect {
+            val r = Rect(); n.getBoundsInScreen(r); return r
+        }
+        // Prefer nodes that look like video results (long title text/description).
+        val byTitle = nodes.firstOrNull { n ->
+            val label = (n.contentDescription?.toString() ?: n.text?.toString() ?: "")
+            val r = bounds(n)
+            label.length >= 18 && r.top > metrics.heightPixels * 0.15 && r.width() > screenW * 0.5
+        }
+        val target = byTitle ?: nodes.firstOrNull { n ->
+            val r = bounds(n)
+            r.top > metrics.heightPixels * 0.18 && r.width() > screenW * 0.55 && r.height() in 120..700
         }
         if (target != null) {
             target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -83,5 +96,88 @@ class AgentAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             node.getChild(i)?.let { collectClickable(it, out) }
         }
+    }
+
+    /** All readable text on the current screen (deduped, capped). */
+    fun screenText(): String {
+        val root = rootInActiveWindow ?: return ""
+        val parts = mutableListOf<String>()
+        collectText(root, parts)
+        val joined = parts.distinct().joinToString("\n").trim()
+        return if (joined.length > 900) joined.substring(0, 900) + "..." else joined
+    }
+
+    private fun collectText(node: AccessibilityNodeInfo, out: MutableList<String>) {
+        val t = node.text?.toString()?.trim()
+        if (!t.isNullOrEmpty()) out.add(t)
+        else {
+            val d = node.contentDescription?.toString()?.trim()
+            if (!d.isNullOrEmpty()) out.add(d)
+        }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { collectText(it, out) }
+        }
+    }
+
+    /** Scrolls the current screen via the scrollable node, else a swipe gesture. */
+    fun scrollScreen(down: Boolean): Boolean {
+        val root = rootInActiveWindow
+        if (root != null) {
+            val scrollable = findScrollable(root)
+            if (scrollable != null) {
+                val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                if (scrollable.performAction(action)) return true
+            }
+        }
+        val metrics = resources.displayMetrics
+        val x = metrics.widthPixels / 2f
+        val yFrom = if (down) metrics.heightPixels * 0.72f else metrics.heightPixels * 0.28f
+        val yTo = if (down) metrics.heightPixels * 0.28f else metrics.heightPixels * 0.72f
+        val path = Path().apply { moveTo(x, yFrom); lineTo(x, yTo) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 350))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    private fun findScrollable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isScrollable) return node
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { findScrollable(it)?.let { found -> return found } }
+        }
+        return null
+    }
+
+    /** Takes a screenshot (Android 11+) and saves it to Pictures/UdaiAgent. */
+    fun takeScreenshot() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            Executors.newSingleThreadExecutor(),
+            object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    try {
+                        val bitmap = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                        if (bitmap != null) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Images.Media.DISPLAY_NAME, "agent_${System.currentTimeMillis()}.png")
+                                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/UdaiAgent")
+                            }
+                            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            if (uri != null) {
+                                contentResolver.openOutputStream(uri)?.use { out ->
+                                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                                }
+                            }
+                            bitmap.recycle()
+                        }
+                        result.hardwareBuffer.close()
+                    } catch (e: Exception) { }
+                }
+                override fun onFailure(errorCode: Int) {}
+            }
+        )
     }
 }

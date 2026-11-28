@@ -9,16 +9,21 @@ import java.net.URL
 
 data class BrainDecision(val action: String, val param: String, val reply: String)
 
+sealed class BrainResult {
+    data class Ok(val decision: BrainDecision, val model: String) : BrainResult()
+    data class Error(val message: String) : BrainResult()
+}
+
 /**
- * Free-form command brain — the agent loop from the 'Coding Agent From Scratch'
- * pattern: the LLM picks ONE tool (action) + param, the app executes it.
- * Uses the user's own free Google AI Studio (Gemini) API key.
+ * Free-form command brain (agent loop: LLM picks ONE tool + param, app executes).
+ * v2 fixes over v1: key sent via header, model fallback chain, and REAL error
+ * messages surfaced to the user instead of silent failure.
  */
 object GeminiBrain {
 
-    private const val MODEL = "gemini-2.0-flash"
+    private val MODELS = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
 
-    private val SYSTEM = """
+    private const val SYSTEM = """
 You are the brain of a Hindi/English phone assistant agent. The user gives a command.
 Reply with ONLY a JSON object, no markdown, no extra text:
 {"action": "...", "param": "...", "reply": "..."}
@@ -27,44 +32,117 @@ Allowed actions:
 - youtube_search (param = search query)
 - web_search (param = search query)
 - dial (param = contact name)
+- whatsapp_chat (param = contact name)
 - alarm (param = like "7 pm" or "6:30 am")
 - timer (param = like "5 minute")
-- torch_on, torch_off, volume_up, volume_down, time, date, battery (param = "")
+- torch_on, torch_off, volume_up, volume_down, time, date, battery, screenshot, read_screen, scroll_down, scroll_up (param = "")
 - answer (param = "", reply = your short answer to the user's question, in Hindi mixed with English, max 2 lines)
 For tool actions, reply = a short Hindi confirmation line.
-""".trimIndent()
+"""
 
-    suspend fun decide(command: String, apiKey: String): BrainDecision? = withContext(Dispatchers.IO) {
-        try {
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent?key=$apiKey")
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.connectTimeout = 15000
-            conn.readTimeout = 20000
-            conn.doOutput = true
+    suspend fun decide(command: String, apiKey: String): BrainResult {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return BrainResult.Error("API key khaali hai — App Preferences mein Gemini key daalo.")
+        var lastError = "Network error"
+        for (model in MODELS) {
+            when (val r = callModel(model, key, SYSTEM + "\n\nUser command: " + command)) {
+                is CallOutcome.Success -> {
+                    val out = r.text
+                    val start = out.indexOf('{'); val end = out.lastIndexOf('}')
+                    if (start >= 0 && end > start) {
+                        try {
+                            val j = JSONObject(out.substring(start, end + 1))
+                            return BrainResult.Ok(
+                                BrainDecision(
+                                    action = j.optString("action", "answer"),
+                                    param = j.optString("param", ""),
+                                    reply = j.optString("reply", "")
+                                ), model
+                            )
+                        } catch (e: Exception) { /* fall through to plain answer */ }
+                    }
+                    return BrainResult.Ok(BrainDecision("answer", "", out.trim()), model)
+                }
+                is CallOutcome.Failure -> {
+                    lastError = r.message
+                    // Key problems won't fix themselves on another model — stop early.
+                    if (r.stopChain) return BrainResult.Error(r.message)
+                }
+            }
+        }
+        return BrainResult.Error(lastError)
+    }
 
-            val part = JSONObject().put("text", SYSTEM + "\n\nUser command: " + command)
-            val parts = JSONArray().put(part)
-            val content = JSONObject().put("parts", parts)
-            val body = JSONObject().put("contents", JSONArray().put(content))
+    /** Tiny connectivity test for the Preferences screen. */
+    suspend fun test(apiKey: String): BrainResult {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return BrainResult.Error("Pehle API key daalo.")
+        for (model in MODELS) {
+            when (val r = callModel(model, key, "Reply with exactly: OK")) {
+                is CallOutcome.Success ->
+                    return BrainResult.Ok(BrainDecision("answer", "", r.text.trim()), model)
+                is CallOutcome.Failure -> if (r.stopChain) return BrainResult.Error(r.message)
+            }
+        }
+        return BrainResult.Error("Koi model jawab nahi de raha — thodi der baad phir try karo.")
+    }
 
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return@withContext null
-            val text = conn.inputStream.bufferedReader().readText()
-            val root = JSONObject(text)
-            val out = root.getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
-            val start = out.indexOf('{'); val end = out.lastIndexOf('}')
-            if (start < 0 || end <= start) return@withContext null
-            val j = JSONObject(out.substring(start, end + 1))
-            BrainDecision(
-                action = j.optString("action", "answer"),
-                param = j.optString("param", ""),
-                reply = j.optString("reply", "")
-            )
-        } catch (e: Exception) {
-            null
+    private sealed class CallOutcome {
+        data class Success(val text: String) : CallOutcome()
+        data class Failure(val message: String, val stopChain: Boolean) : CallOutcome()
+    }
+
+    private suspend fun callModel(model: String, key: String, prompt: String): CallOutcome =
+        withContext(Dispatchers.IO) {
+            try {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("x-goog-api-key", key)
+                conn.connectTimeout = 15000
+                conn.readTimeout = 25000
+                conn.doOutput = true
+
+                val part = JSONObject().put("text", prompt)
+                val content = JSONObject().put("parts", JSONArray().put(part))
+                val body = JSONObject().put("contents", JSONArray().put(content))
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val errText = try {
+                        conn.errorStream?.bufferedReader()?.readText() ?: ""
+                    } catch (e: Exception) { "" }
+                    return@withContext failureFromHttp(code, errText)
+                }
+                val text = conn.inputStream.bufferedReader().readText()
+                val root = JSONObject(text)
+                val out = root.getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+                CallOutcome.Success(out)
+            } catch (e: Exception) {
+                CallOutcome.Failure("Network error: ${e.message ?: "internet nahi chal raha"}", stopChain = false)
+            }
+        }
+
+    private fun failureFromHttp(code: Int, errText: String): CallOutcome.Failure {
+        val apiMsg = try {
+            JSONObject(errText).getJSONObject("error").optString("message", "")
+        } catch (e: Exception) { "" }
+        return when {
+            code == 400 && apiMsg.contains("API key not valid", ignoreCase = true) ->
+                CallOutcome.Failure("API key galat hai. AI Studio (aistudio.google.com) se sahi key copy karke daalo.", true)
+            code == 400 ->
+                CallOutcome.Failure("Request reject hui (400): $apiMsg", false)
+            code == 403 ->
+                CallOutcome.Failure("API key par Gemini API chalu nahi hai (403). AI Studio se nayi key banao ya is key par 'Generative Language API' enable karo.", true)
+            code == 429 ->
+                CallOutcome.Failure("Free quota khatam ho gaya hai (429). Thodi der baad try karo.", true)
+            code in 500..599 ->
+                CallOutcome.Failure("Gemini server busy hai ($code). Thodi der baad try karo.", false)
+            else ->
+                CallOutcome.Failure("API error $code: $apiMsg", false)
         }
     }
 }

@@ -21,7 +21,12 @@ object AgentTasks {
     @Volatile var youtubePlayDeadline: Long = 0L
 }
 
-data class AgentResult(val reply: String, val needsBrain: Boolean = false)
+/** action = short label shown as a confirmation card inside the chat bubble. */
+data class AgentResult(
+    val reply: String,
+    val needsBrain: Boolean = false,
+    val action: String? = null
+)
 
 object CommandEngine {
 
@@ -44,12 +49,36 @@ object CommandEngine {
     private val fillers = listOf(
         "youtube", "par", "pe", "mein", "search", "karo", "kar", "do", "chalao", "chala",
         "play", "video", "dikhao", "lagao", "kholo", "open", "please", "app", "ko", "ka",
-        "ki", "mera", "mere", "bhai", "zara", "ek", "aur", "bhi", "gaana", "gana", "song"
+        "ki", "mera", "mere", "bhai", "zara", "ek", "aur", "bhi", "wala", "wali"
     )
 
     fun execute(ctx: Context, raw: String): AgentResult {
         val cmd = raw.trim()
         val low = cmd.lowercase(Locale.ROOT)
+
+        // --- Screen tools (FoneClaw-style) ---
+        if (low.contains("screenshot") || low.contains("screen shot") || low.contains("photo kheench") && low.contains("screen")) {
+            return screenshot()
+        }
+        if (low.contains("screen par kya hai") || low.contains("screen padho") || low.contains("screen par kya dikh")) {
+            return readScreen()
+        }
+        if (low.contains("scroll") || low.contains("neeche karo") || low.contains("niche karo")) {
+            return scroll(down = true)
+        }
+        if (low.contains("upar karo") || low.contains("upar scroll")) {
+            return scroll(down = false)
+        }
+
+        // --- Wi-Fi / Bluetooth settings ---
+        if (low.contains("wi-fi") || low.contains("wifi")) {
+            ctx.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return AgentResult("Wi-Fi settings khol di", action = "Wi-Fi settings khuli")
+        }
+        if (low.contains("bluetooth")) {
+            ctx.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return AgentResult("Bluetooth settings khol di", action = "Bluetooth settings khuli")
+        }
 
         // --- YouTube ---
         if (low.contains("youtube")) {
@@ -57,41 +86,56 @@ object CommandEngine {
                 .any { low.contains(it) }
             if (wantsPlay) {
                 val q = extractQuery(low)
-                if (q.isNotBlank()) return AgentResult(youtubeSearch(ctx, q))
+                if (q.isNotBlank()) {
+                    val r = youtubeSearch(ctx, q)
+                    return AgentResult(r, action = "YouTube • $q")
+                }
             }
-            return AgentResult(openApp(ctx, "YouTube", "com.google.android.youtube"))
+            return AgentResult(openApp(ctx, "YouTube", "com.google.android.youtube"), action = "YouTube khula")
+        }
+
+        // --- WhatsApp chat with a contact ---
+        if (low.contains("whatsapp") && (low.contains("message") || low.contains("msg") || low.contains("chat") || low.contains("bhejo"))) {
+            val name = cmd.replace(Regex("(?i)whatsapp|par|pe|ko|message|msg|chat|karo|bhejo|bhej"), "").trim()
+            val r = whatsappChat(ctx, name)
+            return AgentResult(r, action = if (r.contains("khol")) "WhatsApp chat khuli" else null)
         }
 
         // --- Torch ---
         if (low.contains("torch") || low.contains("flashlight") || (low.contains("light") && low.contains("jala"))) {
             val off = low.contains("band") || low.contains("off") || low.contains("bujha")
-            return AgentResult(torch(ctx, !off))
+            val r = torch(ctx, !off)
+            return AgentResult(r, action = if (off) "Torch band" else "Torch ON")
         }
 
         // --- Volume ---
         if (low.contains("volume") || low.contains("awaaz") || low.contains("awaz")) {
             val down = low.contains("kam") || low.contains("down") || low.contains("ghat")
-            return AgentResult(volume(ctx, !down))
+            val r = volume(ctx, !down)
+            return AgentResult(r, action = if (down) "Volume kam" else "Volume zyada")
         }
 
         // --- Alarm ---
         if (low.contains("alarm")) {
-            return AgentResult(setAlarm(ctx, low))
+            val r = setAlarm(ctx, low)
+            return AgentResult(r, action = "Alarm set")
         }
 
         // --- Timer ---
         if (low.contains("timer")) {
-            return AgentResult(setTimer(ctx, low))
+            val r = setTimer(ctx, low)
+            return AgentResult(r, action = "Timer set")
         }
 
         // --- Call ---
         if (low.contains("call") || low.contains("phone karo") || low.contains("ko phone")) {
             val name = cmd.replace(Regex("(?i)call|phone|karo|kar|ko|lagao|milao"), "").trim()
-            return AgentResult(dialContact(ctx, name))
+            val r = dialContact(ctx, name)
+            return AgentResult(r, action = if (r.contains("dialer")) "Call • $name" else null)
         }
 
         // --- Time / date / battery ---
-        if (low.contains("time") || low.contains("samay") || low.contains("kitne baje") || low.contains("baj")) {
+        if (low.contains("time") || low.contains("samay") || low.contains("kitne baje")) {
             val t = SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date())
             return AgentResult("Abhi time hai $t")
         }
@@ -116,21 +160,21 @@ object CommandEngine {
         // --- Website ---
         val urlMatch = Regex("([a-z0-9-]+\\.(com|in|org|net|io|co)(\\.[a-z]{2})?)").find(low)
         if (urlMatch != null && (low.contains("kholo") || low.contains("open") || low.contains("website"))) {
-            return AgentResult(openUrl(ctx, urlMatch.value))
+            return AgentResult(openUrl(ctx, urlMatch.value), action = urlMatch.value)
         }
 
         // --- Google search ---
         if (low.contains("google") || low.startsWith("search ")) {
             val q = extractQuery(low.replace("google", ""))
-            if (q.isNotBlank()) return AgentResult(webSearch(ctx, q))
+            if (q.isNotBlank()) return AgentResult(webSearch(ctx, q), action = "Google • $q")
         }
 
         // --- Open any app ---
         if (low.contains("kholo") || low.contains("open") || low.contains("chalao")) {
             val name = extractQuery(low)
             if (name.isNotBlank()) {
-                aliases[name]?.let { return AgentResult(openApp(ctx, name, it)) }
-                findAndOpenApp(ctx, name)?.let { return AgentResult(it) }
+                aliases[name]?.let { return AgentResult(openApp(ctx, name, it), action = "$name khula") }
+                findAndOpenApp(ctx, name)?.let { return AgentResult(it, action = "$name khula") }
             }
             return AgentResult("$name naam ka app phone mein nahi mila")
         }
@@ -139,30 +183,63 @@ object CommandEngine {
     }
 
     /** Executes an action chosen by the Gemini brain. */
-    fun executeAction(ctx: Context, action: String, param: String): String {
+    fun executeAction(ctx: Context, action: String, param: String): AgentResult {
         return when (action) {
             "open_app" -> {
                 val pkg = aliases[param.lowercase(Locale.ROOT)]
-                if (pkg != null) openApp(ctx, param, pkg)
-                else findAndOpenApp(ctx, param.lowercase(Locale.ROOT)) ?: "$param naam ka app nahi mila"
+                val r = if (pkg != null) openApp(ctx, param, pkg)
+                    else findAndOpenApp(ctx, param.lowercase(Locale.ROOT)) ?: "$param naam ka app nahi mila"
+                AgentResult(r, action = "$param khula")
             }
-            "youtube_search" -> youtubeSearch(ctx, param)
-            "web_search" -> webSearch(ctx, param)
-            "dial" -> dialContact(ctx, param)
-            "alarm" -> setAlarm(ctx, param.lowercase(Locale.ROOT))
-            "timer" -> setTimer(ctx, param.lowercase(Locale.ROOT))
-            "torch_on" -> torch(ctx, true)
-            "torch_off" -> torch(ctx, false)
-            "volume_up" -> volume(ctx, true)
-            "volume_down" -> volume(ctx, false)
-            "time" -> "Abhi time hai " + SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date())
-            "date" -> "Aaj hai " + SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.ENGLISH).format(Date())
+            "youtube_search" -> AgentResult(youtubeSearch(ctx, param), action = "YouTube • $param")
+            "web_search" -> AgentResult(webSearch(ctx, param), action = "Google • $param")
+            "dial" -> AgentResult(dialContact(ctx, param), action = "Call • $param")
+            "whatsapp_chat" -> AgentResult(whatsappChat(ctx, param), action = "WhatsApp • $param")
+            "alarm" -> AgentResult(setAlarm(ctx, param.lowercase(Locale.ROOT)), action = "Alarm set")
+            "timer" -> AgentResult(setTimer(ctx, param.lowercase(Locale.ROOT)), action = "Timer set")
+            "torch_on" -> AgentResult(torch(ctx, true), action = "Torch ON")
+            "torch_off" -> AgentResult(torch(ctx, false), action = "Torch band")
+            "volume_up" -> AgentResult(volume(ctx, true), action = "Volume zyada")
+            "volume_down" -> AgentResult(volume(ctx, false), action = "Volume kam")
+            "screenshot" -> screenshot()
+            "read_screen" -> readScreen()
+            "scroll_down" -> scroll(true)
+            "scroll_up" -> scroll(false)
+            "time" -> AgentResult("Abhi time hai " + SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date()))
+            "date" -> AgentResult("Aaj hai " + SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.ENGLISH).format(Date()))
             "battery" -> {
                 val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-                "Battery hai " + bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " percent"
+                AgentResult("Battery hai " + bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " percent")
             }
-            else -> "Ye kaam abhi main nahi kar sakta"
+            else -> AgentResult("Ye kaam abhi main nahi kar sakta")
         }
+    }
+
+    // ---------- tools ----------
+
+    private fun screenshot(): AgentResult {
+        val svc = AgentAccessibilityService.instance
+            ?: return AgentResult("Screenshot ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
+        svc.takeScreenshot()
+        return AgentResult("Screenshot le liya — Gallery ke 'UdaiAgent' folder mein milega", action = "Screenshot liya")
+    }
+
+    private fun readScreen(): AgentResult {
+        val svc = AgentAccessibilityService.instance
+            ?: return AgentResult("Screen padhne ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
+        val text = svc.screenText()
+        return if (text.isBlank()) AgentResult("Screen par koi text nahi mila")
+        else AgentResult("Screen par ye hai:\n$text")
+    }
+
+    private fun scroll(down: Boolean): AgentResult {
+        val svc = AgentAccessibilityService.instance
+            ?: return AgentResult("Scroll ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
+        val ok = svc.scrollScreen(down)
+        return AgentResult(
+            if (ok) (if (down) "Neeche scroll kar diya" else "Upar scroll kar diya") else "Scroll nahi ho paya",
+            action = if (ok) "Scroll" else null
+        )
     }
 
     private fun extractQuery(low: String): String {
@@ -232,8 +309,8 @@ object CommandEngine {
         return "$host khol diya"
     }
 
-    private fun dialContact(ctx: Context, name: String): String {
-        if (name.isBlank()) return "Kis ko call karun? Naam bolo, jaise: Mummy ko call karo"
+    /** Finds a contact's number; returns (displayName, rawNumber) or null. */
+    private fun findContact(ctx: Context, name: String): Pair<String, String>? {
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         val proj = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
@@ -245,18 +322,41 @@ object CommandEngine {
                 while (c.moveToNext()) {
                     val dn = c.getString(ni) ?: continue
                     if (dn.lowercase(Locale.ROOT).contains(name.lowercase(Locale.ROOT))) {
-                        val num = c.getString(pi)
-                        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num"))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        ctx.startActivity(intent)
-                        return "$dn ko call laga raha hoon — dialer khul gaya hai, call button dabao"
+                        return dn to (c.getString(pi) ?: "")
                     }
                 }
             }
         } catch (e: SecurityException) {
-            return "Contacts ki permission chahiye — app ko permission de do"
+            return null
         }
-        return "$name naam ka contact nahi mila"
+        return null
+    }
+
+    private fun dialContact(ctx: Context, name: String): String {
+        if (name.isBlank()) return "Kis ko call karun? Naam bolo, jaise: Mummy ko call karo"
+        val found = findContact(ctx, name)
+            ?: return "$name naam ka contact nahi mila (ya contacts permission nahi hai)"
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${found.second}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+        return "${found.first} ko call laga raha hoon — dialer khul gaya hai, call button dabao"
+    }
+
+    private fun whatsappChat(ctx: Context, name: String): String {
+        if (name.isBlank()) return "Kis ko WhatsApp karun? Naam bolo, jaise: Rahul ko WhatsApp message karo"
+        val found = findContact(ctx, name)
+            ?: return "$name naam ka contact nahi mila (ya contacts permission nahi hai)"
+        var digits = found.second.filter { it.isDigit() }
+        if (digits.length == 10) digits = "91$digits"
+        if (digits.length < 11) return "${found.first} ka number sahi nahi mila"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            ctx.startActivity(intent)
+            "${found.first} ki WhatsApp chat khol di — message likh kar bhej do"
+        } catch (e: Exception) {
+            "WhatsApp nahi khula"
+        }
     }
 
     private fun setAlarm(ctx: Context, low: String): String {
@@ -305,8 +405,8 @@ object CommandEngine {
     private fun torch(ctx: Context, on: Boolean): String {
         return try {
             val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val id = cm.cameraIdList.firstOrNull { id ->
-                cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            val id = cm.cameraIdList.firstOrNull { cid ->
+                cm.getCameraCharacteristics(cid).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             } ?: return "Is phone mein torch nahi mila"
             cm.setTorchMode(id, on)
             if (on) "Torch jala diya" else "Torch band kar diya"
@@ -331,7 +431,7 @@ object CommandEngine {
             svc.performGlobalAction(action)
             okReply
         } else {
-            "Iske liye Accessibility permission chahiye — Settings > Accessibility > Udai Agent ON karo"
+            "Iske liye Screen Control (Accessibility) ON karo — App Preferences se"
         }
     }
 }
