@@ -32,7 +32,18 @@ jobs:
           gradle-version: '8.9'
 
 
+      - name: Decode signing keystore
+        run: |
+          base64 -d signing/keystore.enc.b64 > /tmp/ks.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -in /tmp/ks.enc -out $RUNNER_TEMP/udai.keystore -pass pass:${{ secrets.UDAI_KEYSTORE_PASSWORD }}
+
+
       - name: Build release APK
+        env:
+          UDAI_KEYSTORE_FILE: ${{ runner.temp }}/udai.keystore
+          UDAI_KEYSTORE_PASSWORD: ${{ secrets.UDAI_KEYSTORE_PASSWORD }}
+          UDAI_KEY_ALIAS: ${{ secrets.UDAI_KEY_ALIAS }}
+          UDAI_KEY_PASSWORD: ${{ secrets.UDAI_KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
 
@@ -54,4 +65,3 @@ jobs:
         run: |
           VERSION=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
           gh release create "v$VERSION" out/udai-agent.apk --title "Udai Agent v$VERSION" --notes "Udai Agent v$VERSION" || gh release upload "v$VERSION" out/udai-agent.apk --clobber
-
