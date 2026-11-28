@@ -40,11 +40,12 @@ Allowed actions:
 For tool actions, reply = a short Hindi confirmation line.
 """
 
-    suspend fun decide(command: String, apiKey: String): BrainResult {
+    suspend fun decide(command: String, apiKey: String, modelPref: String = "Auto"): BrainResult {
         val key = apiKey.trim()
         if (key.isEmpty()) return BrainResult.Error("API key khaali hai — App Preferences mein Gemini key daalo.")
+        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
         var lastError = "Network error"
-        for (model in MODELS) {
+        for (model in models) {
             when (val r = callModel(model, key, SYSTEM + "\n\nUser command: " + command)) {
                 is CallOutcome.Success -> {
                     val out = r.text
@@ -73,18 +74,23 @@ For tool actions, reply = a short Hindi confirmation line.
         return BrainResult.Error(lastError)
     }
 
-    /** Tiny connectivity test for the Preferences screen. */
-    suspend fun test(apiKey: String): BrainResult {
+    /** Tiny connectivity test for the Preferences screen — tests the SELECTED model. */
+    suspend fun test(apiKey: String, modelPref: String = "Auto"): BrainResult {
         val key = apiKey.trim()
         if (key.isEmpty()) return BrainResult.Error("Pehle API key daalo.")
-        for (model in MODELS) {
+        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
+        var lastError = "Koi model jawab nahi de raha — thodi der baad phir try karo."
+        for (model in models) {
             when (val r = callModel(model, key, "Reply with exactly: OK")) {
                 is CallOutcome.Success ->
                     return BrainResult.Ok(BrainDecision("answer", "", r.text.trim()), model)
-                is CallOutcome.Failure -> if (r.stopChain) return BrainResult.Error(r.message)
+                is CallOutcome.Failure -> {
+                    lastError = r.message
+                    if (r.stopChain) return BrainResult.Error(r.message)
+                }
             }
         }
-        return BrainResult.Error("Koi model jawab nahi de raha — thodi der baad phir try karo.")
+        return BrainResult.Error(lastError)
     }
 
     private sealed class CallOutcome {

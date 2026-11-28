@@ -95,19 +95,45 @@ fun UdaiAgentApp(openMicTrigger: Int) {
 
     var screen by remember { mutableIntStateOf(0) } // 0 chat, 1 preferences
     var accentName by remember { mutableStateOf(Prefs.accent(ctx)) }
-    var dark by remember { mutableStateOf(Prefs.darkTheme(ctx)) }
+    var themeMode by remember { mutableStateOf(Prefs.themeMode(ctx)) }
     var ttsOn by remember { mutableStateOf(Prefs.ttsOn(ctx)) }
     var voiceLang by remember { mutableStateOf(Prefs.voiceLang(ctx)) }
     val accent = AccentOptions[accentName] ?: AccentOptions.getValue("Blue")
 
-    // Pixel / Material You palette (approved design: light, glassy halka feel, no heavy blur)
-    val bg = if (dark) Color(0xFF131314) else Color(0xFFFFFFFF)
-    val surface = if (dark) Color(0xFF1E1F20) else Color(0xFFF1F3F4)
-    val border = if (dark) Color(0xFF3C4043) else Color(0xFFDADCE0)
-    val textMain = if (dark) Color(0xFFE3E3E3) else Color(0xFF1F1F1F)
-    val textDim = if (dark) Color(0xFF9AA0A6) else Color(0xFF5F6368)
-    val actionBg = if (dark) Color(0xFF1E3A2A) else Color(0xFFE6F4EA)
-    val actionText = if (dark) Color(0xFF7BD88F) else Color(0xFF137333)
+    // Pixel / Material You palette — teen theme modes: Light, Dark, AMOLED
+    val bg = when (themeMode) {
+        "Dark" -> Color(0xFF131314)
+        "AMOLED" -> Color(0xFF000000)
+        else -> Color(0xFFFFFFFF)
+    }
+    val surface = when (themeMode) {
+        "Dark" -> Color(0xFF1E1F20)
+        "AMOLED" -> Color(0xFF0B0B0B)
+        else -> Color(0xFFF1F3F4)
+    }
+    val border = when (themeMode) {
+        "Dark" -> Color(0xFF3C4043)
+        "AMOLED" -> Color(0xFF262626)
+        else -> Color(0xFFDADCE0)
+    }
+    val textMain = when (themeMode) {
+        "Dark" -> Color(0xFFE3E3E3)
+        "AMOLED" -> Color(0xFFF2F2F2)
+        else -> Color(0xFF1F1F1F)
+    }
+    val textDim = when (themeMode) {
+        "Dark", "AMOLED" -> Color(0xFF9AA0A6)
+        else -> Color(0xFF5F6368)
+    }
+    val actionBg = when (themeMode) {
+        "Dark" -> Color(0xFF1E3A2A)
+        "AMOLED" -> Color(0xFF0E2A1A)
+        else -> Color(0xFFE6F4EA)
+    }
+    val actionText = when (themeMode) {
+        "Dark", "AMOLED" -> Color(0xFF7BD88F)
+        else -> Color(0xFF137333)
+    }
 
     var messages by remember {
         mutableStateOf(
@@ -161,7 +187,7 @@ fun UdaiAgentApp(openMicTrigger: Int) {
                 if (key.isBlank()) {
                     AgentResult("Ye baat samajhne ke liye pehle App Preferences (gear icon) mein apna free Gemini API key daalo. Seedhe command abhi bhi chalenge — jaise 'YouTube kholo'.")
                 } else {
-                    when (val br = GeminiBrain.decide(command, key)) {
+                    when (val br = GeminiBrain.decide(command, key, Prefs.model(ctx))) {
                         is BrainResult.Ok ->
                             if (br.decision.action == "answer") {
                                 AgentResult(br.decision.reply.ifBlank { "Samajh nahi aaya." })
@@ -293,8 +319,8 @@ fun UdaiAgentApp(openMicTrigger: Int) {
                     textMain = textMain, textDim = textDim,
                     accentName = accentName,
                     onAccentChange = { name -> accentName = name; Prefs.setAccent(ctx, name) },
-                    dark = dark,
-                    onDarkChange = { d -> dark = d; Prefs.setDarkTheme(ctx, d) },
+                    themeMode = themeMode,
+                    onThemeChange = { m -> themeMode = m; Prefs.setThemeMode(ctx, m) },
                     ttsOn = ttsOn,
                     onTtsChange = { on -> ttsOn = on; Prefs.setTtsOn(ctx, on) },
                     voiceLang = voiceLang,
@@ -610,7 +636,7 @@ fun PreferencesScreen(
     ctx: Context,
     accent: Color, surface: Color, border: Color, textMain: Color, textDim: Color,
     accentName: String, onAccentChange: (String) -> Unit,
-    dark: Boolean, onDarkChange: (Boolean) -> Unit,
+    themeMode: String, onThemeChange: (String) -> Unit,
     ttsOn: Boolean, onTtsChange: (Boolean) -> Unit,
     voiceLang: String, onVoiceLangChange: (String) -> Unit,
     serviceOn: Boolean, onServiceChange: (Boolean) -> Unit,
@@ -620,6 +646,7 @@ fun PreferencesScreen(
 ) {
     val scope = rememberCoroutineScope()
     var keyText by remember { mutableStateOf(Prefs.geminiKey(ctx)) }
+    var modelPref by remember { mutableStateOf(Prefs.model(ctx)) }
     var apiStatus by remember { mutableStateOf("") }
     var apiOk by remember { mutableStateOf<Boolean?>(null) }
     var testing by remember { mutableStateOf(false) }
@@ -661,8 +688,12 @@ fun PreferencesScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                PrefSwitchRow("Dark theme", dark, accent, textMain) { onDarkChange(it) }
+                Spacer(Modifier.height(10.dp))
+                Text("Theme mode", color = textDim, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                ThemeOptionRow("Light", "Halka safed theme — din ke liye", themeMode == "Light", accent, textMain, textDim) { onThemeChange("Light") }
+                ThemeOptionRow("Dark", "Gehra gray theme — raat ke liye", themeMode == "Dark", accent, textMain, textDim) { onThemeChange("Dark") }
+                ThemeOptionRow("AMOLED", "Pure black theme — battery bachata hai", themeMode == "AMOLED", accent, textMain, textDim) { onThemeChange("AMOLED") }
             }
         }
 
@@ -726,6 +757,28 @@ fun PreferencesScreen(
                     ),
                     shape = RoundedCornerShape(50)
                 )
+                Spacer(Modifier.height(10.dp))
+                Text("Model select karo", color = textDim, fontSize = 13.sp)
+                Spacer(Modifier.height(7.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ModelOptions.forEach { (id, label) ->
+                        LangChip(label, modelPref == id, accent, surface, textMain) {
+                            modelPref = id
+                            Prefs.setModel(ctx, id)
+                            apiStatus = ""
+                            apiOk = null
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (modelPref == "Auto") "Auto: jo model pehle jawab de, wahi chalega."
+                    else "Sirf yahi model chalega — Test API se pehle check kar lo.",
+                    color = textDim, fontSize = 11.sp
+                )
                 Spacer(Modifier.height(9.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -744,7 +797,7 @@ fun PreferencesScreen(
                             apiStatus = "Test ho raha hai..."
                             apiOk = null
                             scope.launch {
-                                when (val r = GeminiBrain.test(keyText)) {
+                                when (val r = GeminiBrain.test(keyText, modelPref)) {
                                     is BrainResult.Ok -> {
                                         apiStatus = "● Connected — ${r.model} jawab de raha hai"
                                         apiOk = true
@@ -809,6 +862,37 @@ fun PreferencesScreen(
 }
 
 private fun actionBgLight() = Color(0xFFE6F4EA)
+
+val ModelOptions = listOf(
+    "Auto" to "Auto",
+    "gemini-2.5-flash" to "2.5 Flash",
+    "gemini-2.5-pro" to "2.5 Pro",
+    "gemini-2.0-flash" to "2.0 Flash",
+    "gemini-1.5-flash" to "1.5 Flash"
+)
+
+@Composable
+fun ThemeOptionRow(
+    label: String, desc: String, selected: Boolean,
+    accent: Color, textMain: Color, textDim: Color, onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 6.dp)
+    ) {
+        Icon(
+            if (selected) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked,
+            contentDescription = label,
+            tint = if (selected) accent else textDim,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(label, color = textMain, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            Text(desc, color = textDim, fontSize = 11.5.sp)
+        }
+    }
+}
 
 @Composable
 fun PrefCard(title: String, surface: Color, textMain: Color, content: @Composable ColumnScope.() -> Unit) {

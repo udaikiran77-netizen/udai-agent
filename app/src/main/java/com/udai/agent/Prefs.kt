@@ -28,6 +28,20 @@ object Prefs {
     fun setDarkTheme(ctx: Context, dark: Boolean) =
         prefs(ctx).edit().putBoolean("dark_theme", dark).apply()
 
+    /** "Light", "Dark" or "AMOLED" */
+    fun themeMode(ctx: Context): String =
+        prefs(ctx).getString("theme_mode", "Light") ?: "Light"
+
+    fun setThemeMode(ctx: Context, mode: String) =
+        prefs(ctx).edit().putString("theme_mode", mode).apply()
+
+    /** Gemini model id, or "Auto" for the fallback chain. */
+    fun model(ctx: Context): String =
+        prefs(ctx).getString("gemini_model", "Auto") ?: "Auto"
+
+    fun setModel(ctx: Context, model: String) =
+        prefs(ctx).edit().putString("gemini_model", model).apply()
+
     fun ttsOn(ctx: Context): Boolean =
         prefs(ctx).getBoolean("tts_on", true)
 
