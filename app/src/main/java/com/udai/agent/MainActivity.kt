@@ -16,6 +16,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -173,19 +175,110 @@ fun UdaiAgentApp(openMicTrigger: Int) {
     }
 
     // ---------- Command handling ----------
+    fun startBubble() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)) {
+            try {
+                ContextCompat.startForegroundService(ctx, Intent(ctx, BubbleService::class.java))
+            } catch (e: Exception) { }
+        } else {
+            AgentLog.step("Bubble ke liye overlay permission chahiye — chat ke Setup card se ON karo")
+        }
+    }
+
+    fun stopBubble() {
+        try { ctx.stopService(Intent(ctx, BubbleService::class.java)) } catch (e: Exception) { }
+    }
+
     fun handleCommand(raw: String) {
         val command = raw.trim()
         if (command.isEmpty() || busy) return
         addMsg(true, command)
         busy = true
+        val low = command.lowercase()
+
+        // ---------- YouTube comment task (scripted multi-step flow) ----------
+        if (low.contains("comment") && low.contains("youtube")) {
+            val qMatch = Regex("par\\s+(.+?)\\s+search", RegexOption.IGNORE_CASE).find(command)
+                ?: Regex("pe\\s+(.+?)\\s+search", RegexOption.IGNORE_CASE).find(command)
+            val query = qMatch?.groupValues?.get(1)?.trim() ?: ""
+            if (query.isBlank()) {
+                busy = false
+                addMsg(false, "Kis naam par search karke comment karun? Aise bolo: 'YouTube par Mister Indian Hacker search karke pehle video par comment kar do'")
+                return
+            }
+            val quoted = Regex("[\"'“](.+?)[\"'”]").find(command)?.groupValues?.get(1)?.trim()
+            val commentText = quoted?.ifBlank { null } ?: "Bahut badhiya video! 🔥 Keep it up!"
+            startBubble()
+            scope.launch {
+                val reply = try {
+                    StepExecutor.youtubeCommentFlow(ctx, query, commentText)
+                } catch (e: Exception) {
+                    AgentLog.fail("Error: ${e.message}")
+                    "Task mein error aa gaya: ${e.message}"
+                }
+                if (AgentLog.running) AgentLog.done("Task khatam")
+                stopBubble()
+                busy = false
+                addMsg(false, reply)
+                speak(reply)
+                a11yOn = isAccessibilityOn(ctx)
+            }
+            return
+        }
+
+        // ---------- Browser tasks ----------
+        if (low.contains("browser") || low.contains("website")) {
+            screen = 2
+            busy = false
+            val domain = Regex("([a-z0-9-]+\\.)+(com|in|co|org|net|io|dev)").find(low)?.value
+            val reply = when {
+                domain != null -> {
+                    AgentWeb.loadUrl(domain)
+                    "Browser khol diya — $domain load ho raha hai 🌐"
+                }
+                low.contains("search") -> {
+                    val q = command.replace(Regex("(?i)browser|website|mein|par|search|karo|kholo|khol do"), "").trim()
+                    if (q.isNotEmpty()) {
+                        AgentWeb.search(q)
+                        "Browser mein '$q' search kar raha hoon 🌐"
+                    } else {
+                        "Browser khol diya 🌐"
+                    }
+                }
+                else -> "Browser khol diya 🌐 — address bar mein site likho, ya yahin command do."
+            }
+            addMsg(false, reply)
+            speak(reply)
+            return
+        }
+
         scope.launch {
             val res = CommandEngine.execute(ctx, command)
+            val multiStep = low.contains("karke") || low.contains("kholkar") ||
+                low.contains("phir") || low.contains("uske baad")
             val final: AgentResult = if (!res.needsBrain) {
                 res
             } else {
                 val key = Prefs.geminiKey(ctx)
                 if (key.isBlank()) {
                     AgentResult("Ye baat samajhne ke liye pehle App Preferences (gear icon) mein apna free Gemini API key daalo. Seedhe command abhi bhi chalenge — jaise 'YouTube kholo'.")
+                } else if (multiStep) {
+                    // Multi-step task → pehle PLAN banao, phir StepExecutor chalao
+                    startBubble()
+                    val out = when (val pr = GeminiBrain.plan(command, key, Prefs.model(ctx))) {
+                        is PlanResult.Ok -> {
+                            AgentLog.start("Plan: ${pr.reply}")
+                            val okSteps = StepExecutor.runSteps(ctx, pr.steps)
+                            AgentLog.done(if (okSteps) "Plan poora hua ✓" else "Plan adhoora raha")
+                            AgentResult(
+                                if (okSteps) "Ho gaya ✓ — ${pr.reply}"
+                                else "Plan adhoora raha — neeche Live Log mein dekho kahan ruka."
+                            )
+                        }
+                        is PlanResult.Error -> AgentResult("Plan nahi ban paya — ${pr.message}")
+                    }
+                    stopBubble()
+                    out
                 } else {
                     when (val br = GeminiBrain.decide(command, key, Prefs.model(ctx))) {
                         is BrainResult.Ok ->
@@ -280,7 +373,14 @@ fun UdaiAgentApp(openMicTrigger: Int) {
 
     MaterialTheme {
         Box(modifier = Modifier.fillMaxSize().background(bg)) {
-            if (screen == 0) {
+            if (screen == 2) {
+                BrowserScreen(
+                    bg = bg, surface = surface, border = border,
+                    textMain = textMain, textDim = textDim,
+                    accent = accent,
+                    onBack = { screen = 0 }
+                )
+            } else if (screen == 0) {
                 ChatScreen(
                     ctx = ctx,
                     accent = accent, surface = surface, border = border,
@@ -310,6 +410,13 @@ fun UdaiAgentApp(openMicTrigger: Int) {
                         ContextCompat.startForegroundService(ctx, Intent(ctx, AgentForegroundService::class.java))
                         Prefs.setServiceOn(ctx, true)
                         serviceOn = true
+                    },
+                    onSetupBubble = {
+                        val uri = Uri.parse("package:" + ctx.packageName)
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
                     }
                 )
             } else {
@@ -401,15 +508,22 @@ fun ChatScreen(
     serviceOn: Boolean, a11yOn: Boolean,
     onOpenPrefs: () -> Unit, onSend: () -> Unit, onMic: () -> Unit,
     onTool: (String) -> Unit, onChip: (String) -> Unit,
-    onSetupA11y: () -> Unit, onSetupService: () -> Unit
+    onSetupA11y: () -> Unit, onSetupService: () -> Unit, onSetupBubble: () -> Unit
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
+    LaunchedEffect(AgentLog.entries.size) {
+        if (AgentLog.entries.isNotEmpty()) {
+            val idx = messages.size + (if (busy) 1 else 0) + (if (listening) 1 else 0)
+            try { listState.animateScrollToItem(idx) } catch (e: Exception) { }
+        }
+    }
     val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
-    val setupDone = micGranted && a11yOn && serviceOn
+    val bubbleGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
+    val setupDone = micGranted && a11yOn && serviceOn && bubbleGranted
     var menuOpen by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
@@ -443,6 +557,7 @@ fun ChatScreen(
                     SetupRow("Mic permission", micGranted, textMain, textDim, accent, null)
                     SetupRow("Screen Control (YouTube auto-play)", a11yOn, textMain, textDim, accent) { onSetupA11y() }
                     SetupRow("Hamesha ON mode", serviceOn, textMain, textDim, accent) { onSetupService() }
+                    SetupRow("Floating bubble (doosri app par live status)", bubbleGranted, textMain, textDim, accent) { onSetupBubble() }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -510,6 +625,29 @@ fun ChatScreen(
                         "🎤 Sun raha hoon... $partial",
                         color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium
                     )
+                }
+            }
+            if (AgentLog.entries.isNotEmpty()) {
+                item {
+                    Surface(color = surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (AgentLog.running) "🔴 LIVE LOG — agent kya kar raha hai" else "📋 Activity Log",
+                                    color = textMain, fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    "Saaf karo", color = accent, fontSize = 11.5.sp,
+                                    modifier = Modifier.clickable { AgentLog.clear() }
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            AgentLog.entries.takeLast(9).forEach { line ->
+                                Text(line, color = textDim, fontSize = 11.sp)
+                            }
+                        }
+                    }
                 }
             }
         }

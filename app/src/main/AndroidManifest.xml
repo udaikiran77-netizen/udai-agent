@@ -51,6 +51,15 @@
         </service>
 
         <service
+            android:name=".BubbleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating agent status bubble while the agent works in other apps" />
+        </service>
+
+        <service
             android:name=".AgentAccessibilityService"
             android:exported="true"
             android:label="Udai Agent screen control"

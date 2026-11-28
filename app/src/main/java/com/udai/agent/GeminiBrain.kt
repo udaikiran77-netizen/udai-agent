@@ -20,6 +20,11 @@ sealed class ModelsResult {
     data class Error(val message: String) : ModelsResult()
 }
 
+sealed class PlanResult {
+    data class Ok(val steps: List<AgentStep>, val reply: String, val model: String) : PlanResult()
+    data class Error(val message: String) : PlanResult()
+}
+
 /**
  * Free-form command brain (agent loop: LLM picks ONE tool + param, app executes).
  * v2 fixes over v1: key sent via header, model fallback chain, and REAL error
@@ -78,6 +83,70 @@ For tool actions, reply = a short Hindi confirmation line.
             }
         }
         return BrainResult.Error(lastError)
+    }
+
+    private const val PLAN_SYSTEM = """
+You are the planning brain of a phone agent. The user gives a task, often multi-step.
+Reply with ONLY a JSON object, no markdown, no extra text:
+{"steps": [ ... ], "reply": "short Hindi line saying what you will do"}
+Each step is one of:
+{"action":"open_app","app":"YouTube"}
+{"action":"youtube_search","query":"..."}
+{"action":"tap_first_video"}
+{"action":"tap_text","text":"exact visible label to tap"}
+{"action":"type","text":"text to type into the focused field"}
+{"action":"scroll"}
+{"action":"back"}
+{"action":"wait","text":"seconds as number"}
+{"action":"open_url","text":"example.com"}
+Rules: keep plans short (max 8 steps). To comment on a YouTube video: youtube_search -> tap_first_video -> scroll -> scroll -> tap_text "Add a comment" -> type the comment -> tap_text "Post". If the user gave no comment text, write a short friendly generic comment in the type step. reply in Hindi mixed English.
+"""
+
+    /** Multi-step plan banata hai — phir StepExecutor use chalata hai. */
+    suspend fun plan(command: String, apiKey: String, modelPref: String = "Auto"): PlanResult {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return PlanResult.Error("API key khaali hai — App Preferences mein Gemini key daalo.")
+        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
+        var lastError = "Network error"
+        for (model in models) {
+            when (val r = callModel(model, key, PLAN_SYSTEM + "\n\nUser task: " + command)) {
+                is CallOutcome.Success -> {
+                    val out = r.text
+                    val start = out.indexOf('{'); val end = out.lastIndexOf('}')
+                    if (start >= 0 && end > start) {
+                        try {
+                            val json = JSONObject(out.substring(start, end + 1))
+                            val arr = json.getJSONArray("steps")
+                            val steps = ArrayList<AgentStep>()
+                            for (i in 0 until arr.length()) {
+                                val s = arr.getJSONObject(i)
+                                steps.add(
+                                    AgentStep(
+                                        action = s.optString("action"),
+                                        app = s.optString("app"),
+                                        query = s.optString("query"),
+                                        text = s.optString("text")
+                                    )
+                                )
+                            }
+                            if (steps.isNotEmpty()) {
+                                return PlanResult.Ok(steps, json.optString("reply", "Plan taiyaar hai"), model)
+                            }
+                            lastError = "Plan khaali aaya"
+                        } catch (e: Exception) {
+                            lastError = "Plan samajh nahi aaya: ${e.message}"
+                        }
+                    } else {
+                        lastError = "Plan JSON nahi mila"
+                    }
+                }
+                is CallOutcome.Failure -> {
+                    lastError = r.message
+                    if (r.stopChain) return PlanResult.Error(r.message)
+                }
+            }
+        }
+        return PlanResult.Error(lastError)
     }
 
     /**

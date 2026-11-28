@@ -180,4 +180,96 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         )
     }
+
+    // ---------- Generic agent primitives (v1.3.0: multi-step task engine) ----------
+
+    fun currentPackage(): String =
+        try { rootInActiveWindow?.packageName?.toString() ?: "" } catch (e: Exception) { "" }
+
+    fun pressBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun pressHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    /**
+     * Screen par dikhne wale kisi text ko tap karta hai (text ya contentDescription match).
+     * Clickable khud na ho to uske clickable parent ko tap karta hai.
+     */
+    fun tapByText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val needle = text.trim().lowercase()
+        if (needle.isEmpty()) return false
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        collectByText(root, needle, matches)
+        for (node in matches) {
+            var n: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (n != null && hops < 6) {
+                if (n.isClickable && n.isEnabled) {
+                    if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                }
+                n = n.parent
+                hops++
+            }
+            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        }
+        return false
+    }
+
+    private fun collectByText(node: AccessibilityNodeInfo, needle: String, out: MutableList<AccessibilityNodeInfo>) {
+        val label = (node.text?.toString() ?: node.contentDescription?.toString() ?: "")
+        if (label.lowercase().contains(needle)) out.add(node)
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { collectByText(it, needle, out) }
+        }
+    }
+
+    /** Results list mein pehla video result tap karta hai (title-heuristic). */
+    fun tapFirstVideoResult(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val metrics = resources.displayMetrics
+        val screenW = metrics.widthPixels
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        collectClickable(root, nodes)
+        fun bounds(n: AccessibilityNodeInfo): Rect {
+            val r = Rect(); n.getBoundsInScreen(r); return r
+        }
+        val byTitle = nodes.firstOrNull { n ->
+            val label = (n.contentDescription?.toString() ?: n.text?.toString() ?: "")
+            val r = bounds(n)
+            label.length >= 18 && r.top > metrics.heightPixels * 0.12 && r.width() > screenW * 0.5
+        }
+        val target = byTitle ?: nodes.firstOrNull { n ->
+            val r = bounds(n)
+            r.top > metrics.heightPixels * 0.15 && r.width() > screenW * 0.55 && r.height() in 120..700
+        }
+        return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }
+
+    /**
+     * Focused editable field mein text likhta hai; focus na ho to pehle editable
+     * field ko focus karke likhta hai. (Comment box, search box, form fields.)
+     */
+    fun typeText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        var target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (target == null || !target.isEditable) {
+            val editables = mutableListOf<AccessibilityNodeInfo>()
+            collectEditable(root, editables)
+            target = editables.firstOrNull { it.isVisibleToUser } ?: editables.firstOrNull()
+        }
+        if (target == null) return false
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun collectEditable(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
+        if (node.isEditable && node.isEnabled) out.add(node)
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { collectEditable(it, out) }
+        }
+    }
 }
