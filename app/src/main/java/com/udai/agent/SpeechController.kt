@@ -21,9 +21,9 @@ class SpeechController(
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
 
-    fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(ctx)
-
     private val appCtx: Context = ctx.applicationContext
+
+    fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(appCtx)
 
     fun start(lang: String) {
         if (listening) { stop(); return }
