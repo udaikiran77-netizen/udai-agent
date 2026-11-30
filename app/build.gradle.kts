@@ -68,13 +68,16 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
 
-// Launcher icons binary hain — repo mein base64 bundle (icon-src/res-icons.b64)
-// rakha hai; har build se pehle yahin se res/ mein install ho jate hain.
+// Launcher icons binary hain — repo mein base64 bundle (icon-src/res-icons-*.b64
+// chunks) rakha hai; har build se pehle yahin se res/ mein install ho jate hain.
 val installLauncherIcons by tasks.registering {
     doLast {
-        val b64File = rootProject.file("icon-src/res-icons.b64")
-        if (b64File.exists()) {
-            val zipBytes = java.util.Base64.getMimeDecoder().decode(b64File.readText())
+        val chunks = rootProject.fileTree(
+            mapOf("dir" to "icon-src", "include" to listOf("res-icons-*.b64"))
+        ).files.sortedBy { it.name }
+        if (chunks.isNotEmpty()) {
+            val zipBytes = java.util.Base64.getMimeDecoder()
+                .decode(chunks.joinToString("") { it.readText() })
             val resDir = file("src/main/res")
             java.util.zip.ZipInputStream(zipBytes.inputStream()).use { zis ->
                 var entry = zis.nextEntry
