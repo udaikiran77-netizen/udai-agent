@@ -68,32 +68,4 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
 
-// Launcher icons binary hain — repo mein base64 chunks (icon-src/res-icons-*.b64)
-// rakhe hain; configuration ke samay hi yahan se res/ mein install ho jate hain.
-try {
-    val iconChunks = rootProject.file("icon-src").listFiles { f ->
-        f.name.matches(Regex("res-icons-\\d+\\.b64"))
-    }?.sortedBy { it.name } ?: emptyList()
-    if (iconChunks.isNotEmpty()) {
-        val iconZipBytes = java.util.Base64.getMimeDecoder()
-            .decode(iconChunks.joinToString("") { it.readText() })
-        var iconCount = 0
-        java.util.zip.ZipInputStream(iconZipBytes.inputStream()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val out = File(file("src/main/res"), entry.name)
-                    out.parentFile?.mkdirs()
-                    out.writeBytes(zis.readBytes())
-                    iconCount++
-                }
-                entry = zis.nextEntry
-            }
-        }
-        println("PHONE-AGENT-ICONS: $iconCount files installed")
-    } else {
-        println("PHONE-AGENT-ICONS: chunks nahi mile, purane icons rahenge")
-    }
-} catch (e: Exception) {
-    println("PHONE-AGENT-ICONS: install fail (${e.message}), purane icons rahenge")
-}
+// Launcher icons: CI bisect — icon install block temporarily removed.
