@@ -27,6 +27,14 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var attempts = 0
+    private var labelRefreshPosted = false
+
+    private val labelRefreshRunnable = Runnable {
+        labelRefreshPosted = false
+        if (NumberLabels.isEnabled()) {
+            try { NumberLabels.refresh(this) } catch (e: Exception) { }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -41,6 +49,17 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Number labels mode: screen badle to chips refresh karo (debounced).
+        if (NumberLabels.isEnabled() && event != null &&
+            (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+        ) {
+            if (!labelRefreshPosted) {
+                labelRefreshPosted = true
+                handler.postDelayed(labelRefreshRunnable, 300)
+            }
+        }
         if (!AgentTasks.youtubePlayPending) return
         if (System.currentTimeMillis() > AgentTasks.youtubePlayDeadline) {
             AgentTasks.youtubePlayPending = false
@@ -149,7 +168,7 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
-    /** Takes a screenshot (Android 11+) and saves it to Pictures/UdaiAgent. */
+    /** Takes a screenshot (Android 11+) and saves it to Pictures/PhoneAgent. */
     fun takeScreenshot() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         takeScreenshot(
@@ -163,7 +182,7 @@ class AgentAccessibilityService : AccessibilityService() {
                             val values = ContentValues().apply {
                                 put(MediaStore.Images.Media.DISPLAY_NAME, "agent_${System.currentTimeMillis()}.png")
                                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/UdaiAgent")
+                                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PhoneAgent")
                             }
                             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                             if (uri != null) {
@@ -182,6 +201,10 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     // ---------- Generic agent primitives (v1.3.0: multi-step task engine) ----------
+
+    /** Current window root for the action-list / labels layers (v2.0). */
+    fun activeRoot(): AccessibilityNodeInfo? =
+        try { rootInActiveWindow } catch (e: Exception) { null }
 
     fun currentPackage(): String =
         try { rootInActiveWindow?.packageName?.toString() ?: "" } catch (e: Exception) { "" }
