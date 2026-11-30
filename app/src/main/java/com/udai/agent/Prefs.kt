@@ -79,4 +79,18 @@ object Prefs {
 
     fun setLastUpdateCheck(ctx: Context, t: Long) =
         prefs(ctx).edit().putLong("last_update_check", t).apply()
+
+    /** Approval mode: "policy" (default) | "strict" | "auto" | "deny" — dekho Policy.kt */
+    fun approvalMode(ctx: Context): String =
+        prefs(ctx).getString("approval_mode", "policy") ?: "policy"
+
+    fun setApprovalMode(ctx: Context, mode: String) =
+        prefs(ctx).edit().putString("approval_mode", mode).apply()
+
+    /** Android 12+ wallpaper-based dynamic color scheme. */
+    fun dynamicColor(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("dynamic_color", false)
+
+    fun setDynamicColor(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("dynamic_color", on).apply()
 }
