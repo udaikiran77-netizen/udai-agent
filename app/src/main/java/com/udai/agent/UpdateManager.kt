@@ -39,13 +39,23 @@ object UpdateManager {
         if (tag.isEmpty() || !isNewer(tag, BuildConfig.VERSION_NAME)) return@withContext null
         val assets = root.optJSONArray("assets") ?: return@withContext null
         var apkUrl: String? = null
+        var legacyUrl: String? = null
         var size = 0L
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
-            if (a.optString("name") == "udai-agent.apk") {
-                apkUrl = a.optString("browser_download_url")
-                size = a.optLong("size", 0L)
-                break
+            when (a.optString("name")) {
+                "phone-agent.apk" -> {
+                    apkUrl = a.optString("browser_download_url")
+                    size = a.optLong("size", 0L)
+                }
+                "udai-agent.apk" -> legacyUrl = a.optString("browser_download_url")
+            }
+        }
+        if (apkUrl == null && legacyUrl != null) {
+            apkUrl = legacyUrl
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                if (a.optString("name") == "udai-agent.apk") size = a.optLong("size", 0L)
             }
         }
         val url = apkUrl ?: return@withContext null
@@ -67,7 +77,7 @@ object UpdateManager {
     suspend fun download(ctx: Context, info: ReleaseInfo, onProgress: (Int) -> Unit): File =
         withContext(Dispatchers.IO) {
             val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(dir, "udai-agent-${info.version}.apk")
+            val outFile = File(dir, "phone-agent-${info.version}.apk")
             val conn = URL(info.apkUrl).openConnection() as HttpURLConnection
             conn.connectTimeout = 20000
             conn.readTimeout = 30000
