@@ -7,7 +7,15 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class BrainDecision(val action: String, val param: String, val reply: String)
+data class BrainDecision(
+    val action: String,
+    val param: String,
+    val reply: String,
+    /** >= 1 when the brain picked an item from the current screen's action list. */
+    val uiActionId: Int = -1,
+    /** Text to type when the picked screen action is a set_text field. */
+    val uiText: String = ""
+)
 
 sealed class BrainResult {
     data class Ok(val decision: BrainDecision, val model: String) : BrainResult()
@@ -47,8 +55,26 @@ Allowed actions:
 - alarm (param = like "7 pm" or "6:30 am")
 - timer (param = like "5 minute")
 - torch_on, torch_off, volume_up, volume_down, time, date, battery, screenshot, read_screen, scroll_down, scroll_up (param = "")
+- tap_text (param = exact visible label on screen to tap)
+- type_text (param = text to type into the focused/open text field)
+- tap_number (param = the number shown on screen labels, only when number labels are on)
+- show_numbers, hide_numbers (param = "")
+- recents, notifications (param = "")
 - answer (param = "", reply = your short answer to the user's question, in Hindi mixed with English, max 2 lines)
 For tool actions, reply = a short Hindi confirmation line.
+"""
+
+    private const val SCREEN_SYSTEM = """
+You are the brain of a Hindi/English phone assistant agent. The user gives a command.
+Below is the list of actions that EXIST on the current phone screen right now.
+Prefer choosing one of those screen actions when it fulfils the command.
+Reply with ONLY a JSON object, no markdown, no extra text. One of these forms:
+{"ui_action_id": 7, "text": "", "reply": "short Hindi confirmation"}
+  - ui_action_id = the number of the screen action from the list (MUST be from the list).
+  - text = only for [set_text] actions: the text to type into that field.
+{"action": "...", "param": "...", "reply": "..."}
+  - use only when no screen action fits; allowed actions: open_app, youtube_search, web_search, dial, whatsapp_chat, alarm, timer, torch_on, torch_off, volume_up, volume_down, time, date, battery, screenshot, read_screen, scroll_down, scroll_up, recents, notifications, show_numbers, hide_numbers.
+{"action": "answer", "param": "", "reply": "short answer in Hindi mixed English, max 2 lines"}
 """
 
     suspend fun decide(command: String, apiKey: String, modelPref: String = "Auto"): BrainResult {
@@ -78,6 +104,65 @@ For tool actions, reply = a short Hindi confirmation line.
                 is CallOutcome.Failure -> {
                     lastError = r.message
                     // Key problems won't fix themselves on another model — stop early.
+                    if (r.stopChain) return BrainResult.Error(r.message)
+                }
+            }
+        }
+        return BrainResult.Error(lastError)
+    }
+
+    /**
+     * Screen-aware decision (Voice Access action-list surface, v2.0):
+     * Gemini ko current screen ki typed action list di jati hai; woh ya to
+     * list se ek ui_action_id chunta hai, ya ek classic tool, ya answer.
+     * Caller id ko snapshot ke against validate karke hi execute karta hai.
+     */
+    suspend fun decideOnScreen(
+        command: String,
+        screenActionsText: String,
+        apiKey: String,
+        modelPref: String = "Auto"
+    ): BrainResult {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return BrainResult.Error("API key khaali hai — App Preferences mein Gemini key daalo.")
+        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
+        var lastError = "Network error"
+        val prompt = SCREEN_SYSTEM +
+            "\n\nCurrent screen actions:\n" + screenActionsText +
+            "\n\nUser command: " + command
+        for (model in models) {
+            when (val r = callModel(model, key, prompt)) {
+                is CallOutcome.Success -> {
+                    val out = r.text
+                    val start = out.indexOf('{'); val end = out.lastIndexOf('}')
+                    if (start >= 0 && end > start) {
+                        try {
+                            val j = JSONObject(out.substring(start, end + 1))
+                            val uiId = j.optInt("ui_action_id", -1)
+                            if (uiId >= 1) {
+                                return BrainResult.Ok(
+                                    BrainDecision(
+                                        action = "ui_action",
+                                        param = "",
+                                        reply = j.optString("reply", ""),
+                                        uiActionId = uiId,
+                                        uiText = j.optString("text", "")
+                                    ), model
+                                )
+                            }
+                            return BrainResult.Ok(
+                                BrainDecision(
+                                    action = j.optString("action", "answer"),
+                                    param = j.optString("param", ""),
+                                    reply = j.optString("reply", "")
+                                ), model
+                            )
+                        } catch (e: Exception) { /* plain answer fallback */ }
+                    }
+                    return BrainResult.Ok(BrainDecision("answer", "", out.trim()), model)
+                }
+                is CallOutcome.Failure -> {
+                    lastError = r.message
                     if (r.stopChain) return BrainResult.Error(r.message)
                 }
             }
