@@ -1,0 +1,21 @@
+# Phone Agent — Changelog
+
+Har version mein kya badla, yahan milta hai. App ka update dialog yahi notes dikhata hai.
+
+## v2.0.0
+
+- Naya naam aur naya logo: Udai Agent ab Phone Agent hai, blue-violet icon ke saath
+- FoneClaw-style naya UI: chat-first home, Thinking block aur har step ke tool cards
+- Approval cards: bada kaam (comment post, message bhejna jaisa) karne se pehle app tumse Confirm/Cancel poochhega
+- Number labels: "numbers dikhao" bolo — screen ke har button par number chip; "tap 5" bolkar dabao
+- Screen-aware agent: Gemini ko sirf wahi actions milte hain jo screen par sach mein maujood hain
+- Local commands bina AI/internet ke: back, home, recents, scroll, torch, volume, app kholo, label tap
+- Workflow replay: successful multi-step kaam save karo, agli baar bina AI call ke dobara chalega
+- Floating bubble panel: dusri app ke upar se status dekho aur approval do
+- Update mein kya badla, ab download se PEHLE dikhega — What's new screen ke saath
+
+## v1.3.0
+
+- Multi-step agent engine: plan banakar step-by-step kaam
+- YouTube par search karke pehle video par comment wala scripted flow
+- Floating bubble, live log aur in-app browser
