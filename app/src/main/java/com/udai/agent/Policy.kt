@@ -133,7 +133,7 @@ object Policy {
     fun decide(level: RiskLevel, origin: ActionOrigin, mode: String): GateDecision {
         if (level == RiskLevel.AUTO) return GateDecision.ALLOW
         return when (mode) {
-            "auto" -> if (level == RiskLevel.DESTRICTIVE) GateDecision.ASK else GateDecision.ALLOW
+            "auto" -> if (level == RiskLevel.DESTRUCTIVE) GateDecision.ASK else GateDecision.ALLOW
             "deny" -> {
                 val gated = when (origin) {
                     ActionOrigin.LOCAL -> level >= RiskLevel.EXTERNAL_EFFECT
