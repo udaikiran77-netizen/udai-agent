@@ -24,22 +24,52 @@ object StepExecutor {
 
     @Volatile var stopRequested = false
 
+    /** UI reporter (chat ExecutionProcess block) — MainActivity set karta hai. */
+    @Volatile var reporter: StepReporter? = null
+
+    /** Aakhri successful run ke steps — workflow save ke liye. */
+    @Volatile var lastRunSteps: List<AgentStep> = emptyList()
+        private set
+
     private fun svc(): AgentAccessibilityService? = AgentAccessibilityService.instance
 
-    suspend fun runSteps(ctx: Context, steps: List<AgentStep>): Boolean {
+    suspend fun runSteps(
+        ctx: Context,
+        steps: List<AgentStep>,
+        origin: ActionOrigin = ActionOrigin.PLAN
+    ): Boolean {
         stopRequested = false
-        for (step in steps) {
+        val executed = mutableListOf<AgentStep>()
+        for ((index, step) in steps.withIndex()) {
             if (stopRequested) {
                 AgentLog.fail("Task roka gaya")
                 return false
             }
+            // Approval gate (FoneClaw policy) — AUTO steps seedha chalte hain.
+            val level = Policy.levelOfStep(step)
+            reporter?.onStepStart(index, step, describe(step))
+            if (level != RiskLevel.AUTO) {
+                val (title, fields) = Policy.describeStep(step)
+                val decision = Policy.decide(level, origin, Prefs.approvalMode(ctx))
+                if (decision == GateDecision.ASK) reporter?.onStepApprovalNeeded(index, step)
+                val allowed = Policy.gate(ctx, title, level, origin, fields)
+                if (decision == GateDecision.ASK) reporter?.onStepApprovalResult(index, step, allowed)
+                if (!allowed) {
+                    reporter?.onStepEnd(index, step, false)
+                    AgentLog.fail("Approval nahi mila — step roka: ${describe(step)}")
+                    return false
+                }
+            }
             val ok = runOne(ctx, step)
+            reporter?.onStepEnd(index, step, ok)
             if (!ok) {
                 AgentLog.fail("Step fail: ${describe(step)} — aage nahi badh raha")
                 return false
             }
+            executed += step
             delay(900)
         }
+        lastRunSteps = executed
         return true
     }
 
@@ -53,6 +83,7 @@ object StepExecutor {
         "back" -> "Peeche ja raha hoon"
         "wait" -> "Ruk raha hoon"
         "open_url" -> "${s.text} khol raha hoon"
+        "youtube_comment" -> "YouTube par '${s.query}' ke pehle video par comment kar raha hoon"
         else -> s.action
     }
 
@@ -117,6 +148,10 @@ object StepExecutor {
                 } catch (e: Exception) {
                     false
                 }
+            }
+            "youtube_comment" -> {
+                val result = youtubeCommentFlow(ctx, step.query, step.text)
+                !result.contains("nahi")
             }
             else -> false
         }
@@ -225,6 +260,18 @@ object StepExecutor {
         AgentLog.ok("Comment likh diya — post karne se pehle 3 second ruka hoon (rokna ho to bubble se stop karo)")
         delay(3000)
         if (stopRequested) return stoppedMsg()
+
+        // Approval gate: comment POST karna ek external effect hai (SCRIPTED origin).
+        val (gateTitle, gateFields) = Policy.describeStep(
+            AgentStep(action = "youtube_comment", query = query, text = comment)
+        )
+        val postAllowed = Policy.gate(
+            ctx, gateTitle, RiskLevel.EXTERNAL_EFFECT, ActionOrigin.SCRIPTED, gateFields
+        )
+        if (!postAllowed) {
+            AgentLog.fail("Post ka approval nahi mila")
+            return "Comment likh diya hai lekin post NAHI kiya — approval nahi mila. Comment screen par taiyaar hai, chaaho to khud Post daba do."
+        }
 
         AgentLog.step("Post kar raha hoon")
         var posted = svc()?.tapByText("Post") == true
