@@ -72,25 +72,28 @@ dependencies {
 // chunks) rakha hai; har build se pehle yahin se res/ mein install ho jate hain.
 val installLauncherIcons by tasks.registering {
     doLast {
-        val chunks = rootProject.fileTree(
-            mapOf("dir" to "icon-src", "include" to listOf("res-icons-*.b64"))
-        ).files.sortedBy { it.name }
-        if (chunks.isNotEmpty()) {
-            val zipBytes = java.util.Base64.getMimeDecoder()
-                .decode(chunks.joinToString("") { it.readText() })
-            val resDir = file("src/main/res")
-            java.util.zip.ZipInputStream(zipBytes.inputStream()).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val out = File(resDir, entry.name)
-                        out.parentFile?.mkdirs()
-                        out.writeBytes(zis.readBytes())
-                    }
-                    entry = zis.nextEntry
+        val iconDir = rootProject.file("icon-src")
+        val chunks = iconDir.listFiles { f -> f.name.matches(Regex("res-icons-\\d+\\.b64")) }
+            ?.sortedBy { it.name } ?: emptyList()
+        check(chunks.isNotEmpty()) { "Launcher icon chunks icon-src/ mein nahi mile — build roka gaya" }
+        val zipBytes = java.util.Base64.getMimeDecoder()
+            .decode(chunks.joinToString("") { it.readText() })
+        val resDir = file("src/main/res")
+        var installed = 0
+        java.util.zip.ZipInputStream(zipBytes.inputStream()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val out = File(resDir, entry.name)
+                    out.parentFile?.mkdirs()
+                    out.writeBytes(zis.readBytes())
+                    installed++
                 }
+                entry = zis.nextEntry
             }
         }
+        check(installed >= 11) { "Launcher icons install adhure rahe: $installed" }
+        println("Phone Agent: $installed launcher icon files install ho gaye")
     }
 }
 tasks.named("preBuild") { dependsOn(installLauncherIcons) }
