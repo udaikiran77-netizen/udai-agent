@@ -69,32 +69,9 @@ dependencies {
 }
 
 // Launcher icons binary hain — repo mein base64 chunks (icon-src/res-icons-*.b64)
-// rakhe hain; ye task build se pehle unhe res/ mein install karta hai.
-val installLauncherIcons by tasks.registering {
-    doLast {
-        val dir = File(rootDir, "icon-src")
-        val names = dir.list()
-            ?.filter { it.startsWith("res-icons-") && it.endsWith(".b64") }
-            ?.sorted() ?: emptyList()
-        if (names.isNotEmpty()) {
-            val sb = StringBuilder()
-            for (n in names) sb.append(File(dir, n).readText())
-            val zipBytes = java.util.Base64.getMimeDecoder().decode(sb.toString())
-            val resDir = File(projectDir, "src/main/res")
-            val zis = java.util.zip.ZipInputStream(zipBytes.inputStream())
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val out = File(resDir, entry.name)
-                    out.parentFile?.mkdirs()
-                    val os = out.outputStream()
-                    zis.copyTo(os)
-                    os.close()
-                }
-                entry = zis.nextEntry
-            }
-            zis.close()
-        }
-    }
+// rakhe hain; ye Exec task build se pehle unhe res/ mein install karta hai.
+tasks.register<Exec>("installLauncherIcons") {
+    workingDir(rootDir)
+    commandLine("python3", "icon-src/install_icons.py")
 }
-tasks.named("preBuild") { dependsOn(installLauncherIcons) }
+tasks.named("preBuild") { dependsOn("installLauncherIcons") }
