@@ -18,22 +18,33 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Floating bubble (v1.3.0) — jab agent doosri app mein kaam kar raha ho
- * (jaise YouTube), screen ke side mein bubble dikhta hai: agent kya kar raha
- * hai (live step), tap = app kholo, ✕ = task roko.
+ * Floating assistant (v2.0) — FoneClaw-style bubble + panel:
+ *  - Collapsed: edge-docked pill showing the live step; drag to move,
+ *    tap to expand, ✕ stops the task.
+ *  - Expanded panel (bottom corner): live status, "Get screen" button,
+ *    suggestion chips (Stop / Numbers / Open app), and — sabse khaas —
+ *    pending APPROVAL ko yahin Confirm/Cancel kar sakte ho, app khole bina.
  */
 class BubbleService : Service() {
 
     private var wm: WindowManager? = null
     private var root: LinearLayout? = null
     private var label: TextView? = null
+    private var panel: LinearLayout? = null
+    private var panelStatus: TextView? = null
+    private var approvalBox: LinearLayout? = null
+    private var approvalTitle: TextView? = null
+    private var approvalFields: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastText = ""
+    private var lastApprovalId: Long = -1L
+    private var panelOpen = false
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -41,7 +52,9 @@ class BubbleService : Service() {
             if (t != lastText) {
                 lastText = t
                 label?.text = "🤖  $t"
+                panelStatus?.text = t
             }
+            refreshApprovalSection()
             handler.postDelayed(this, 600)
         }
     }
@@ -87,12 +100,39 @@ class BubbleService : Service() {
             @Suppress("DEPRECATION") Notification.Builder(this)
         }
         val notif = builder
-            .setContentTitle("Udai Agent kaam kar raha hai")
-            .setContentText("Bubble screen par hai — tap karke dekho agent kya kar raha hai")
+            .setContentTitle("Phone Agent kaam kar raha hai")
+            .setContentText("Bubble screen par hai — tap karke panel kholo, approval bhi wahin milega")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentIntent(openIntent)
             .build()
         startForeground(42, notif)
+    }
+
+    private fun refreshApprovalSection() {
+        val req = ApprovalGate.pending.value
+        val box = approvalBox ?: return
+        if (req == null) {
+            if (lastApprovalId != -1L) {
+                lastApprovalId = -1L
+                box.visibility = View.GONE
+            }
+            return
+        }
+        if (req.id != lastApprovalId) {
+            lastApprovalId = req.id
+            approvalTitle?.text = req.title
+            approvalFields?.text = req.fields
+                .take(3)
+                .joinToString("\n") { "${it.first}: ${it.second}" }
+            box.visibility = View.VISIBLE
+            // Approval aate hi panel khud khul jaye taaki user turant decide kare.
+            if (!panelOpen) togglePanel(true)
+        }
+    }
+
+    private fun togglePanel(open: Boolean) {
+        panelOpen = open
+        panel?.visibility = if (open) View.VISIBLE else View.GONE
     }
 
     private fun addBubble() {
@@ -100,10 +140,20 @@ class BubbleService : Service() {
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
-        val pill = GradientDrawable().apply {
+        val pillBg = GradientDrawable().apply {
             setColor(0xE61F1F1F.toInt())
             cornerRadius = dp(24).toFloat()
             setStroke(dp(1), 0xFF5F6368.toInt())
+        }
+        val panelBg = GradientDrawable().apply {
+            setColor(0xF21F1F1F.toInt())
+            cornerRadius = dp(20).toFloat()
+            setStroke(dp(1), 0xFF5F6368.toInt())
+        }
+        val approvalBg = GradientDrawable().apply {
+            setColor(0xFF3A2408.toInt())
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(1), 0xFFFD5602.toInt())
         }
 
         label = TextView(this).apply {
@@ -125,14 +175,151 @@ class BubbleService : Service() {
                 AgentLog.step("Bubble se task roka gaya")
             }
         }
-
-        val layout = LinearLayout(this).apply {
+        val pillRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = pill
+            background = pillBg
             addView(label)
             addView(stop)
         }
-        root = layout
+
+        // ---------- Expanded panel ----------
+        panelStatus = TextView(this).apply {
+            text = "Agent taiyaar hai"
+            setTextColor(0xFFD7DEE5.toInt())
+            textSize = 12.5f
+            setPadding(0, dp(2), 0, dp(8))
+            maxLines = 3
+        }
+        val panelTitle = TextView(this).apply {
+            text = "Phone Agent"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+
+        approvalTitle = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        approvalFields = TextView(this).apply {
+            setTextColor(0xFFFFD9C2.toInt())
+            textSize = 12f
+            setPadding(0, dp(3), 0, dp(8))
+        }
+        val approveBtn = Button(this).apply {
+            text = "✓ Haan, karo"
+            setOnClickListener { ApprovalGate.resolve(true) }
+        }
+        val rejectBtn = Button(this).apply {
+            text = "✕ Nahi"
+            setOnClickListener { ApprovalGate.resolve(false) }
+        }
+        val approvalButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(approveBtn)
+            addView(rejectBtn)
+        }
+        val approvalHeader = TextView(this).apply {
+            text = "⏸  APPROVAL CHAHIYE"
+            setTextColor(0xFFFD5602.toInt())
+            textSize = 11f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, 0, 0, dp(4))
+        }
+        approvalBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = approvalBg
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            addView(approvalHeader)
+            addView(approvalTitle)
+            addView(approvalFields)
+            addView(approvalButtons)
+        }
+
+        fun chip(text: String, onClick: () -> Unit): TextView {
+            val bg = GradientDrawable().apply {
+                setColor(0xFF2A3138.toInt())
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), 0xFF5F6368.toInt())
+            }
+            return TextView(this).apply {
+                this.text = text
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                background = bg
+                setPadding(dp(11), dp(7), dp(11), dp(7))
+                setOnClickListener { onClick() }
+            }
+        }
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(7) }
+            addView(chip("📺 Screen padho") {
+                val svc = AgentAccessibilityService.instance
+                if (svc != null) {
+                    val text = svc.screenText()
+                    if (text.isBlank()) AgentLog.step("Screen par koi text nahi mila")
+                    else AgentLog.step("Screen: " + text.replace("\n", " • ").take(220))
+                } else {
+                    AgentLog.step("Screen padhne ke liye Screen Control ON karo")
+                }
+            }, lp)
+            addView(chip("🔢 Numbers") {
+                val svc = AgentAccessibilityService.instance
+                if (svc != null) {
+                    NumberLabels.setEnabled(svc, !NumberLabels.isEnabled())
+                } else {
+                    AgentLog.step("Numbers ke liye Screen Control ON karo")
+                }
+            }, lp)
+            addView(chip("⏹ Roko") {
+                StepExecutor.stopRequested = true
+                AgentLog.step("Panel se task roka gaya")
+            }, lp)
+        }
+        val chipRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(7), 0, 0)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(7) }
+            addView(chip("📱 App kholo") {
+                val open = Intent(this@BubbleService, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                startActivity(open)
+            }, lp)
+            addView(chip("Band karo") { togglePanel(false) }, lp)
+        }
+
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panelBg
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(292), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+            addView(panelTitle)
+            addView(panelStatus)
+            addView(approvalBox)
+            addView(chipRow)
+            addView(chipRow2)
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(panel)
+            addView(pillRow)
+        }
+        root = container
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -156,7 +343,7 @@ class BubbleService : Service() {
         var startX = 0
         var startY = 0
         var moved = false
-        layout.setOnTouchListener { v, event ->
+        pillRow.setOnTouchListener { v, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX; downY = event.rawY
@@ -170,15 +357,11 @@ class BubbleService : Service() {
                     if (Math.abs(dx) > 12 || Math.abs(dy) > 12) moved = true
                     params!!.x = startX - dx
                     params!!.y = startY + dy
-                    try { wm?.updateViewLayout(v, params) } catch (e: Exception) { }
+                    try { wm?.updateViewLayout(container, params) } catch (e: Exception) { }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        val open = Intent(this@BubbleService, MainActivity::class.java)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        startActivity(open)
-                    }
+                    if (!moved) togglePanel(!panelOpen)
                     true
                 }
                 else -> false
@@ -186,7 +369,7 @@ class BubbleService : Service() {
         }
 
         try {
-            wm?.addView(layout, params)
+            wm?.addView(container, params)
         } catch (e: Exception) {
             root = null
         }
