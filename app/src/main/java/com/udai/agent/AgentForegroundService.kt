@@ -32,7 +32,7 @@ class AgentForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification: Notification = Notification.Builder(this, channelId)
-            .setContentTitle("Udai Agent ON hai")
+            .setContentTitle("Phone Agent ON hai")
             .setContentText("Tap karo aur bolo — main sun raha hoon")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(pi)
