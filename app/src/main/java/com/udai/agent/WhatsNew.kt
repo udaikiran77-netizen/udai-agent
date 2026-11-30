@@ -33,16 +33,20 @@ object WhatsNew {
 
     /**
      * GitHub release body (markdown) ko saaf bullet lines mein badalta hai.
-     * Headings, khaali lines aur separators hata kar sirf asli points rakhta hai.
+     * Headings, khaali lines, separators aur workflow ki placeholder line
+     * ("Udai Agent v2.0.0" jaisi) hata kar sirf asli points rakhta hai.
      */
     fun bulletsFromNotes(notes: String): List<String> {
         if (notes.isBlank()) return emptyList()
+        val placeholder = Regex("(?i)^(udai agent|phone agent)\\s+v?[0-9][0-9.]*$")
+        val bareVersion = Regex("^v?[0-9]+\\.[0-9]+(\\.[0-9]+)?$")
         val out = ArrayList<String>()
         for (raw in notes.lines()) {
             var line = raw.trim()
             if (line.isEmpty()) continue
             if (line.startsWith("#")) continue
             if (line == "---" || line == "***" || line == "___") continue
+            if (placeholder.matches(line) || bareVersion.matches(line)) continue
             line = line.removePrefix("- ").removePrefix("* ").removePrefix("• ")
             if (line.length > 2 && line[0].isDigit() && (line[1] == '.' || line[1] == ')')) {
                 line = line.substring(2).trim()
@@ -52,5 +56,20 @@ object WhatsNew {
             if (out.size >= 12) break
         }
         return out
+    }
+
+    /** Repo ke CHANGELOG.md se kisi version ka section nikaalta hai (## vX.Y.Z ... agla ## tak). */
+    fun sectionFor(changelog: String, version: String): String {
+        val lines = changelog.lines()
+        val start = lines.indexOfFirst {
+            it.startsWith("## ") && it.contains(version)
+        }
+        if (start < 0) return ""
+        val sb = StringBuilder()
+        for (i in start + 1 until lines.size) {
+            if (lines[i].startsWith("## ")) break
+            sb.appendLine(lines[i])
+        }
+        return sb.toString().trim()
     }
 }
