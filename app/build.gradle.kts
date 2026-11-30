@@ -67,3 +67,27 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
+
+// Launcher icons binary hain — repo mein base64 bundle (icon-src/res-icons.b64)
+// rakha hai; har build se pehle yahin se res/ mein install ho jate hain.
+val installLauncherIcons by tasks.registering {
+    doLast {
+        val b64File = rootProject.file("icon-src/res-icons.b64")
+        if (b64File.exists()) {
+            val zipBytes = java.util.Base64.getMimeDecoder().decode(b64File.readText())
+            val resDir = file("src/main/res")
+            java.util.zip.ZipInputStream(zipBytes.inputStream()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val out = File(resDir, entry.name)
+                        out.parentFile?.mkdirs()
+                        out.writeBytes(zis.readBytes())
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(installLauncherIcons) }
