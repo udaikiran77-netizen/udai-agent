@@ -19,6 +19,7 @@ import androidx.compose.foundation.border
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,16 +44,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class ChatMsg(val fromUser: Boolean, val text: String, val action: String? = null)
-
 val AccentOptions = linkedMapOf(
-    "Blue" to Color(0xFF0B57D0),
+    "Blue" to Color(0xFF015FAA),
     "Green" to Color(0xFF188038),
     "Purple" to Color(0xFF7C4DFF),
     "Orange" to Color(0xFFE8710A),
@@ -65,7 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent?.getBooleanExtra("open_mic", false) == true) openMicTrigger++
-        setContent { UdaiAgentApp(openMicTrigger) }
+        setContent { PhoneAgentApp(openMicTrigger) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -91,56 +92,57 @@ fun isAgentServiceRunning(ctx: Context): Boolean {
 }
 
 @Composable
-fun UdaiAgentApp(openMicTrigger: Int) {
+fun PhoneAgentApp(openMicTrigger: Int) {
+    val ctx = LocalContext.current
+    var accentName by remember { mutableStateOf(Prefs.accent(ctx)) }
+    var themeMode by remember { mutableStateOf(Prefs.themeMode(ctx)) }
+    var dynamicColor by remember { mutableStateOf(Prefs.dynamicColor(ctx)) }
+    val accent = AccentOptions[accentName] ?: AccentOptions.getValue("Blue")
+
+    PhoneAgentTheme(themeMode = themeMode, accent = accent, dynamicColor = dynamicColor) {
+        val scheme = MaterialTheme.colorScheme
+        AgentContent(
+            openMicTrigger = openMicTrigger,
+            bg = scheme.background,
+            surface = scheme.surfaceVariant,
+            innerSurface = scheme.surface,
+            border = scheme.outlineVariant,
+            textMain = scheme.onBackground,
+            textDim = scheme.onSurfaceVariant,
+            accent = scheme.primary,
+            dark = themeMode != "Light",
+            accentName = accentName,
+            onAccentChange = { name -> accentName = name; Prefs.setAccent(ctx, name) },
+            themeMode = themeMode,
+            onThemeChange = { m -> themeMode = m; Prefs.setThemeMode(ctx, m) },
+            dynamicColor = dynamicColor,
+            onDynamicColorChange = { on -> dynamicColor = on; Prefs.setDynamicColor(ctx, on) }
+        )
+    }
+}
+
+@Composable
+fun AgentContent(
+    openMicTrigger: Int,
+    bg: Color, surface: Color, innerSurface: Color, border: Color,
+    textMain: Color, textDim: Color, accent: Color, dark: Boolean,
+    accentName: String, onAccentChange: (String) -> Unit,
+    themeMode: String, onThemeChange: (String) -> Unit,
+    dynamicColor: Boolean, onDynamicColorChange: (Boolean) -> Unit
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var screen by remember { mutableIntStateOf(0) } // 0 chat, 1 preferences
-    var accentName by remember { mutableStateOf(Prefs.accent(ctx)) }
-    var themeMode by remember { mutableStateOf(Prefs.themeMode(ctx)) }
+    var screen by remember { mutableIntStateOf(0) } // 0 chat, 1 preferences, 2 browser, 3 workflows
     var ttsOn by remember { mutableStateOf(Prefs.ttsOn(ctx)) }
     var voiceLang by remember { mutableStateOf(Prefs.voiceLang(ctx)) }
-    val accent = AccentOptions[accentName] ?: AccentOptions.getValue("Blue")
 
-    // Pixel / Material You palette — teen theme modes: Light, Dark, AMOLED
-    val bg = when (themeMode) {
-        "Dark" -> Color(0xFF131314)
-        "AMOLED" -> Color(0xFF000000)
-        else -> Color(0xFFFFFFFF)
-    }
-    val surface = when (themeMode) {
-        "Dark" -> Color(0xFF1E1F20)
-        "AMOLED" -> Color(0xFF0B0B0B)
-        else -> Color(0xFFF1F3F4)
-    }
-    val border = when (themeMode) {
-        "Dark" -> Color(0xFF3C4043)
-        "AMOLED" -> Color(0xFF262626)
-        else -> Color(0xFFDADCE0)
-    }
-    val textMain = when (themeMode) {
-        "Dark" -> Color(0xFFE3E3E3)
-        "AMOLED" -> Color(0xFFF2F2F2)
-        else -> Color(0xFF1F1F1F)
-    }
-    val textDim = when (themeMode) {
-        "Dark", "AMOLED" -> Color(0xFF9AA0A6)
-        else -> Color(0xFF5F6368)
-    }
-    val actionBg = when (themeMode) {
-        "Dark" -> Color(0xFF1E3A2A)
-        "AMOLED" -> Color(0xFF0E2A1A)
-        else -> Color(0xFFE6F4EA)
-    }
-    val actionText = when (themeMode) {
-        "Dark", "AMOLED" -> Color(0xFF7BD88F)
-        else -> Color(0xFF137333)
-    }
+    val actionBg = if (dark) Color(0xFF1E3A2A) else Color(0xFFE6F4EA)
+    val actionText = if (dark) Color(0xFF7BD88F) else Color(0xFF137333)
 
-    var messages by remember {
-        mutableStateOf(
-            listOf(ChatMsg(false, "Namaste! Main Udai Agent hoon. Kaise madad kar sakta hoon?"))
-        )
+    val greeting = "Namaste! Main Phone Agent hoon. Bolo, kya karna hai?"
+    val items = remember {
+        mutableStateListOf<ChatItem>(ChatItem.AssistantText(ChatIds.next(), greeting))
     }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -149,6 +151,8 @@ fun UdaiAgentApp(openMicTrigger: Int) {
     var serviceOn by remember { mutableStateOf(isAgentServiceRunning(ctx)) }
     var a11yOn by remember { mutableStateOf(isAccessibilityOn(ctx)) }
     var torchOn by remember { mutableStateOf(false) }
+    var runJob by remember { mutableStateOf<Job?>(null) }
+    val pendingApproval by ApprovalGate.pending
 
     // ---------- TTS ----------
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
@@ -170,11 +174,30 @@ fun UdaiAgentApp(openMicTrigger: Int) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
         }
     }
-    fun addMsg(fromUser: Boolean, text: String, action: String? = null) {
-        messages = messages + ChatMsg(fromUser, text, action)
+    fun addAssistant(text: String, action: String? = null) {
+        items += ChatItem.AssistantText(ChatIds.next(), text, action)
+    }
+    fun newRunBlock(heading: String, thinking: String = ""): ChatItem.RunBlock {
+        val b = ChatItem.RunBlock(ChatIds.next(), heading, thinking)
+        items += b
+        return b
+    }
+    fun reporterFor(block: ChatItem.RunBlock): StepReporter = object : StepReporter {
+        override fun onStepStart(index: Int, step: AgentStep, title: String) {
+            block.startTool("step-$index", title)
+        }
+        override fun onStepApprovalNeeded(index: Int, step: AgentStep) {
+            block.tool("step-$index")?.status = ToolStatus.APPROVAL_NEEDED
+        }
+        override fun onStepApprovalResult(index: Int, step: AgentStep, approved: Boolean) {
+            block.tool("step-$index")?.status = if (approved) ToolStatus.APPROVED else ToolStatus.REJECTED
+        }
+        override fun onStepEnd(index: Int, step: AgentStep, ok: Boolean) {
+            block.finishTool("step-$index", ok)
+        }
     }
 
-    // ---------- Command handling ----------
+    // ---------- Bubble ----------
     fun startBubble() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)) {
             try {
@@ -184,49 +207,100 @@ fun UdaiAgentApp(openMicTrigger: Int) {
             AgentLog.step("Bubble ke liye overlay permission chahiye — chat ke Setup card se ON karo")
         }
     }
-
     fun stopBubble() {
         try { ctx.stopService(Intent(ctx, BubbleService::class.java)) } catch (e: Exception) { }
     }
 
+    // ---------- Workflow replay (bina LLM) ----------
+    fun replayWorkflow(wf: Workflow) {
+        if (busy) return
+        busy = true
+        val block = newRunBlock(
+            "Saved workflow",
+            "Pehle se save workflow mila: '${wf.name}' — bina AI ke replay kar raha hoon."
+        )
+        startBubble()
+        runJob = scope.launch {
+            StepExecutor.reporter = reporterFor(block)
+            val ok = try {
+                StepExecutor.runSteps(ctx, wf.steps, ActionOrigin.REPLAY)
+            } catch (e: Exception) {
+                AgentLog.fail("Error: ${e.message}")
+                false
+            }
+            StepExecutor.reporter = null
+            block.overall = if (ok) ToolStatus.DONE else ToolStatus.FAILED
+            if (AgentLog.running) AgentLog.done(if (ok) "Workflow replay poora" else "Workflow replay adhoora")
+            stopBubble()
+            busy = false
+            val reply = if (ok) {
+                "Ho gaya ✓ — saved workflow '${wf.name}' replay kar diya (bina AI kharch ke)."
+            } else {
+                "Workflow replay adhoora raha — Live Log mein dekho kahan ruka."
+            }
+            addAssistant(reply)
+            speak(reply)
+            a11yOn = isAccessibilityOn(ctx)
+        }
+    }
+
+    // ---------- Command handling ----------
     fun handleCommand(raw: String) {
         val command = raw.trim()
         if (command.isEmpty() || busy) return
-        addMsg(true, command)
-        busy = true
+        items += ChatItem.UserText(ChatIds.next(), command)
         val low = command.lowercase()
 
-        // ---------- YouTube comment task (scripted multi-step flow) ----------
+        // 1) Saved workflow? (FoneClaw: WorkflowAgent pehle try karta hai)
+        WorkflowStore.match(ctx, command)?.let { wf ->
+            replayWorkflow(wf)
+            return
+        }
+
+        busy = true
+
+        // 2) YouTube comment task (scripted multi-step flow)
         if (low.contains("comment") && low.contains("youtube")) {
             val qMatch = Regex("par\\s+(.+?)\\s+search", RegexOption.IGNORE_CASE).find(command)
                 ?: Regex("pe\\s+(.+?)\\s+search", RegexOption.IGNORE_CASE).find(command)
             val query = qMatch?.groupValues?.get(1)?.trim() ?: ""
             if (query.isBlank()) {
                 busy = false
-                addMsg(false, "Kis naam par search karke comment karun? Aise bolo: 'YouTube par Mister Indian Hacker search karke pehle video par comment kar do'")
+                addAssistant("Kis naam par search karke comment karun? Aise bolo: 'YouTube par Mister Indian Hacker search karke pehle video par comment kar do'")
                 return
             }
             val quoted = Regex("[\"'“](.+?)[\"'”]").find(command)?.groupValues?.get(1)?.trim()
             val commentText = quoted?.ifBlank { null } ?: "Bahut badhiya video! 🔥 Keep it up!"
+            val block = newRunBlock("YouTube comment", "Scripted flow chal raha hai — koi AI kharch nahi.")
+            val tool = block.startTool("comment", "YouTube comment: '$query'")
             startBubble()
-            scope.launch {
+            runJob = scope.launch {
                 val reply = try {
                     StepExecutor.youtubeCommentFlow(ctx, query, commentText)
                 } catch (e: Exception) {
                     AgentLog.fail("Error: ${e.message}")
                     "Task mein error aa gaya: ${e.message}"
                 }
+                val posted = reply.contains("post kar diya")
+                tool.status = if (posted) ToolStatus.DONE else ToolStatus.FAILED
+                block.overall = if (posted) ToolStatus.DONE else ToolStatus.FAILED
                 if (AgentLog.running) AgentLog.done("Task khatam")
                 stopBubble()
                 busy = false
-                addMsg(false, reply)
+                addAssistant(reply)
+                if (posted) {
+                    items += ChatItem.WorkflowSavePrompt(
+                        ChatIds.next(), command,
+                        listOf(AgentStep(action = "youtube_comment", query = query, text = commentText))
+                    )
+                }
                 speak(reply)
                 a11yOn = isAccessibilityOn(ctx)
             }
             return
         }
 
-        // ---------- Browser tasks ----------
+        // 3) Browser tasks
         if (low.contains("browser") || low.contains("website")) {
             screen = 2
             busy = false
@@ -247,56 +321,195 @@ fun UdaiAgentApp(openMicTrigger: Int) {
                 }
                 else -> "Browser khol diya 🌐 — address bar mein site likho, ya yahin command do."
             }
-            addMsg(false, reply)
+            addAssistant(reply)
             speak(reply)
             return
         }
 
-        scope.launch {
+        // 4) Local deterministic layer -> brain (screen-aware) -> planner
+        runJob = scope.launch {
             val res = CommandEngine.execute(ctx, command)
+            if (!res.needsBrain) {
+                busy = false
+                addAssistant(res.reply, res.action)
+                speak(res.reply)
+                a11yOn = isAccessibilityOn(ctx)
+                return@launch
+            }
+            val key = Prefs.geminiKey(ctx)
+            if (key.isBlank()) {
+                busy = false
+                addAssistant("Ye baat samajhne ke liye pehle App Preferences (gear icon) mein apna free Gemini API key daalo. Seedhe command abhi bhi chalenge — jaise 'YouTube kholo'.")
+                return@launch
+            }
             val multiStep = low.contains("karke") || low.contains("kholkar") ||
                 low.contains("phir") || low.contains("uske baad")
-            val final: AgentResult = if (!res.needsBrain) {
-                res
-            } else {
-                val key = Prefs.geminiKey(ctx)
-                if (key.isBlank()) {
-                    AgentResult("Ye baat samajhne ke liye pehle App Preferences (gear icon) mein apna free Gemini API key daalo. Seedhe command abhi bhi chalenge — jaise 'YouTube kholo'.")
-                } else if (multiStep) {
-                    // Multi-step task → pehle PLAN banao, phir StepExecutor chalao
-                    startBubble()
-                    val out = when (val pr = GeminiBrain.plan(command, key, Prefs.model(ctx))) {
-                        is PlanResult.Ok -> {
-                            AgentLog.start("Plan: ${pr.reply}")
-                            val okSteps = StepExecutor.runSteps(ctx, pr.steps)
-                            AgentLog.done(if (okSteps) "Plan poora hua ✓" else "Plan adhoora raha")
-                            AgentResult(
-                                if (okSteps) "Ho gaya ✓ — ${pr.reply}"
-                                else "Plan adhoora raha — neeche Live Log mein dekho kahan ruka."
-                            )
+
+            if (multiStep) {
+                val block = newRunBlock("Plan", "Plan bana raha hoon…")
+                startBubble()
+                val out = when (val pr = GeminiBrain.plan(command, key, Prefs.model(ctx))) {
+                    is PlanResult.Ok -> {
+                        block.thinking = pr.reply
+                        StepExecutor.reporter = reporterFor(block)
+                        val okSteps = try {
+                            StepExecutor.runSteps(ctx, pr.steps, ActionOrigin.PLAN)
+                        } catch (e: Exception) {
+                            AgentLog.fail("Error: ${e.message}")
+                            false
                         }
-                        is PlanResult.Error -> AgentResult("Plan nahi ban paya — ${pr.message}")
+                        StepExecutor.reporter = null
+                        block.overall = if (okSteps) ToolStatus.DONE else ToolStatus.FAILED
+                        AgentLog.done(if (okSteps) "Plan poora hua ✓" else "Plan adhoora raha")
+                        if (okSteps) {
+                            val executed = StepExecutor.lastRunSteps.ifEmpty { pr.steps }
+                            items += ChatItem.WorkflowSavePrompt(ChatIds.next(), command, executed)
+                        }
+                        AgentResult(
+                            if (okSteps) "Ho gaya ✓ — ${pr.reply}"
+                            else "Plan adhoora raha — neeche Live Log mein dekho kahan ruka."
+                        )
                     }
-                    stopBubble()
-                    out
-                } else {
+                    is PlanResult.Error -> {
+                        block.overall = ToolStatus.FAILED
+                        items += ChatItem.ErrorCard(ChatIds.next(), "Plan nahi ban paya", pr.message)
+                        AgentResult("Plan nahi ban paya — ${pr.message}")
+                    }
+                }
+                stopBubble()
+                busy = false
+                addAssistant(out.reply, out.action)
+                speak(out.reply)
+            } else {
+                // Single-step: pehle screen-aware decision (action list surface), phir classic decide.
+                val block = newRunBlock("Agent", "Soch raha hoon…")
+                val svc = AgentAccessibilityService.instance
+                var decision: BrainDecision? = null
+                var brainError: String? = null
+                if (svc != null) {
+                    val actions = try { ScreenActions.refresh(svc) } catch (e: Exception) { emptyList() }
+                    if (actions.isNotEmpty()) {
+                        when (val br = GeminiBrain.decideOnScreen(
+                            command, ScreenActions.formatForPrompt(actions), key, Prefs.model(ctx)
+                        )) {
+                            is BrainResult.Ok -> decision = br.decision
+                            is BrainResult.Error -> brainError = br.message
+                        }
+                    }
+                }
+                if (decision == null && brainError == null) {
                     when (val br = GeminiBrain.decide(command, key, Prefs.model(ctx))) {
-                        is BrainResult.Ok ->
-                            if (br.decision.action == "answer") {
-                                AgentResult(br.decision.reply.ifBlank { "Samajh nahi aaya." })
+                        is BrainResult.Ok -> decision = br.decision
+                        is BrainResult.Error -> brainError = br.message
+                    }
+                }
+                val dec = decision
+                if (dec == null) {
+                    block.overall = ToolStatus.FAILED
+                    items += ChatItem.ErrorCard(
+                        ChatIds.next(), "API se jawab nahi aaya", brainError ?: "Network error"
+                    )
+                    busy = false
+                    addAssistant("API se jawab nahi aaya — ${brainError ?: "network check karo"}")
+                    return@launch
+                }
+                block.thinking = ""
+                when {
+                    dec.action == "answer" -> {
+                        block.overall = ToolStatus.DONE
+                        busy = false
+                        val reply = dec.reply.ifBlank { "Samajh nahi aaya." }
+                        addAssistant(reply)
+                        speak(reply)
+                    }
+                    dec.action == "ui_action" -> {
+                        val ua = ScreenActions.actionById(dec.uiActionId)
+                        if (ua == null || svc == null) {
+                            block.overall = ToolStatus.FAILED
+                            items += ChatItem.ErrorCard(
+                                ChatIds.next(), "Screen action nahi mila",
+                                "Brain ne jo number chuna (#${dec.uiActionId}) woh is screen par nahi hai — screen badal gayi hogi. Dobara try karo."
+                            )
+                            busy = false
+                            addAssistant("Screen badal gayi lagti hai — dobara try karo.")
+                        } else {
+                            val title = "${ua.label} par ${ua.kind.replace('_', ' ')}"
+                            val tool = block.startTool("ui", title)
+                            val level = Policy.levelOfUiAction(ua.kind)
+                            val allowed = if (level == RiskLevel.AUTO) {
+                                true
                             } else {
-                                CommandEngine.executeAction(ctx, br.decision.action, br.decision.param)
+                                val decision2 = Policy.decide(level, ActionOrigin.BRAIN, Prefs.approvalMode(ctx))
+                                if (decision2 == GateDecision.ASK) tool.status = ToolStatus.APPROVAL_NEEDED
+                                val okGate = Policy.gate(
+                                    ctx, title, level, ActionOrigin.BRAIN,
+                                    listOf("Item" to ua.label, "Action" to ua.kind, "Risk" to level.name.lowercase().replace('_', ' '))
+                                )
+                                tool.status = if (okGate) ToolStatus.APPROVED else ToolStatus.REJECTED
+                                okGate
                             }
-                        is BrainResult.Error ->
-                            AgentResult("API se jawab nahi aaya — ${br.message}")
+                            if (!allowed) {
+                                block.overall = ToolStatus.FAILED
+                                busy = false
+                                addAssistant("Theek hai, ye action rok diya.")
+                            } else {
+                                val ok = ScreenActions.execute(svc, ua, dec.uiText)
+                                tool.status = if (ok) ToolStatus.DONE else ToolStatus.FAILED
+                                block.overall = if (ok) ToolStatus.DONE else ToolStatus.FAILED
+                                busy = false
+                                val reply = dec.reply.ifBlank {
+                                    if (ok) "'${ua.label}' par kaam ho gaya ✓" else "'${ua.label}' par action nahi ho paya"
+                                }
+                                addAssistant(reply)
+                                speak(reply)
+                            }
+                        }
+                    }
+                    else -> {
+                        val tool = block.startTool("brain", dec.action.replace('_', ' '))
+                        val level = Policy.levelOfBrainAction(dec.action)
+                        val allowed = if (level == RiskLevel.AUTO) {
+                            true
+                        } else {
+                            val (title, fields) = Policy.describeBrainAction(dec.action, dec.param)
+                            val decision2 = Policy.decide(level, ActionOrigin.BRAIN, Prefs.approvalMode(ctx))
+                            if (decision2 == GateDecision.ASK) tool.status = ToolStatus.APPROVAL_NEEDED
+                            val okGate = Policy.gate(ctx, title, level, ActionOrigin.BRAIN, fields)
+                            tool.status = if (okGate) ToolStatus.APPROVED else ToolStatus.REJECTED
+                            okGate
+                        }
+                        if (!allowed) {
+                            block.overall = ToolStatus.FAILED
+                            busy = false
+                            addAssistant("Theek hai, ye kaam rok diya.")
+                        } else {
+                            val r = CommandEngine.executeAction(ctx, dec.action, dec.param)
+                            tool.title = r.action ?: dec.action.replace('_', ' ')
+                            tool.status = if (!r.reply.contains("nahi")) ToolStatus.DONE else ToolStatus.FAILED
+                            block.overall = tool.status
+                            busy = false
+                            addAssistant(r.reply, r.action)
+                            speak(r.reply)
+                        }
                     }
                 }
             }
-            busy = false
-            addMsg(false, final.reply, final.action)
-            speak(final.reply)
             a11yOn = isAccessibilityOn(ctx)
         }
+    }
+
+    fun stopCurrentRun() {
+        StepExecutor.stopRequested = true
+        ApprovalGate.resolve(false)
+        runJob?.cancel()
+        runJob = null
+        busy = false
+        AgentLog.fail("User ne task roka")
+    }
+
+    fun newConversation() {
+        items.clear()
+        items += ChatItem.AssistantText(ChatIds.next(), greeting)
     }
 
     // ---------- In-app speech ----------
@@ -305,7 +518,7 @@ fun UdaiAgentApp(openMicTrigger: Int) {
             ctx,
             onPartial = { partial = it },
             onFinal = { text -> partial = ""; handleCommand(text) },
-            onError = { msg -> addMsg(false, msg) },
+            onError = { msg -> addAssistant(msg) },
             onListeningChange = { on -> listening = on; if (!on) partial = "" }
         )
     }
@@ -337,10 +550,10 @@ fun UdaiAgentApp(openMicTrigger: Int) {
                     updateInfo = info
                     showUpdateDialog = true
                 } else if (manual) {
-                    addMsg(false, "Tum latest version par ho ✓ (v${BuildConfig.VERSION_NAME})")
+                    addAssistant("Tum latest version par ho ✓ (v${BuildConfig.VERSION_NAME})")
                 }
             } catch (e: Exception) {
-                if (manual) addMsg(false, "Update check nahi ho paya — internet check karo.")
+                if (manual) addAssistant("Update check nahi ho paya — internet check karo.")
             }
         }
     }
@@ -371,63 +584,80 @@ fun UdaiAgentApp(openMicTrigger: Int) {
         }
     }
 
-    MaterialTheme {
+    // ---------- Shell: drawer + screens ----------
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_launcher_foreground),
+                        contentDescription = "Phone Agent logo",
+                        modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.Black)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("Phone Agent", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = textMain)
+                        Text("Bolo. Ho jata hai.", fontSize = 12.sp, color = textDim)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Filled.AddComment, contentDescription = null) },
+                    label = { Text("New conversation") },
+                    selected = false,
+                    onClick = { scope.launch { drawerState.close() }; newConversation(); screen = 0 }
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Filled.Chat, contentDescription = null) },
+                    label = { Text("Chat") },
+                    selected = screen == 0,
+                    onClick = { scope.launch { drawerState.close() }; screen = 0 }
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Filled.Replay, contentDescription = null) },
+                    label = { Text("Workflows") },
+                    selected = screen == 3,
+                    onClick = { scope.launch { drawerState.close() }; screen = 3 }
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Filled.Language, contentDescription = null) },
+                    label = { Text("Browser") },
+                    selected = screen == 2,
+                    onClick = { scope.launch { drawerState.close() }; screen = 2 }
+                )
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                    label = { Text("App Preferences") },
+                    selected = screen == 1,
+                    onClick = { scope.launch { drawerState.close() }; screen = 1 }
+                )
+            }
+        }
+    ) {
         Box(modifier = Modifier.fillMaxSize().background(bg)) {
-            if (screen == 2) {
-                BrowserScreen(
+            when (screen) {
+                2 -> BrowserScreen(
                     bg = bg, surface = surface, border = border,
                     textMain = textMain, textDim = textDim,
                     accent = accent,
                     onBack = { screen = 0 }
                 )
-            } else if (screen == 0) {
-                ChatScreen(
-                    ctx = ctx,
-                    accent = accent, surface = surface, border = border,
-                    textMain = textMain, textDim = textDim,
-                    actionBg = actionBg, actionText = actionText,
-                    messages = messages, input = input,
-                    onInputChange = { input = it },
-                    busy = busy, listening = listening, partial = partial,
-                    serviceOn = serviceOn, a11yOn = a11yOn,
-                    onOpenPrefs = { screen = 1 },
-                    onSend = { val t = input; input = ""; handleCommand(t) },
-                    onMic = { speech.start(Prefs.voiceLang(ctx)) },
-                    onTool = { tool -> handleCommand(tool) },
-                    onChip = { chip ->
-                        when (chip) {
-                            "youtube" -> handleCommand("YouTube kholo")
-                            "whatsapp" -> handleCommand("WhatsApp kholo")
-                            "call" -> { addMsg(false, "Kis ko call karun? Naam bolo."); speech.start(Prefs.voiceLang(ctx)) }
-                            "alarm" -> { addMsg(false, "Alarm ka time bolo — jaise '7 baje ka alarm'."); speech.start(Prefs.voiceLang(ctx)) }
-                            "torch" -> { torchOn = !torchOn; handleCommand(if (torchOn) "torch jalao" else "torch band karo") }
-                        }
-                    },
-                    onSetupA11y = {
-                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    },
-                    onSetupService = {
-                        ContextCompat.startForegroundService(ctx, Intent(ctx, AgentForegroundService::class.java))
-                        Prefs.setServiceOn(ctx, true)
-                        serviceOn = true
-                    },
-                    onSetupBubble = {
-                        val uri = Uri.parse("package:" + ctx.packageName)
-                        ctx.startActivity(
-                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }
-                )
-            } else {
-                PreferencesScreen(
+                1 -> PreferencesScreen(
                     ctx = ctx,
                     accent = accent, surface = surface, border = border,
                     textMain = textMain, textDim = textDim,
                     accentName = accentName,
-                    onAccentChange = { name -> accentName = name; Prefs.setAccent(ctx, name) },
+                    onAccentChange = onAccentChange,
                     themeMode = themeMode,
-                    onThemeChange = { m -> themeMode = m; Prefs.setThemeMode(ctx, m) },
+                    onThemeChange = onThemeChange,
+                    dynamicColor = dynamicColor,
+                    onDynamicColorChange = onDynamicColorChange,
                     ttsOn = ttsOn,
                     onTtsChange = { on -> ttsOn = on; Prefs.setTtsOn(ctx, on) },
                     voiceLang = voiceLang,
@@ -450,7 +680,91 @@ fun UdaiAgentApp(openMicTrigger: Int) {
                     onCheckUpdates = { checkUpdates(true) },
                     hasUpdate = updateInfo != null,
                     onShowUpdate = { showUpdateDialog = true },
+                    onOpenWorkflows = { screen = 3 },
                     onBack = { screen = 0; a11yOn = isAccessibilityOn(ctx) }
+                )
+                3 -> WorkflowsScreen(
+                    ctx = ctx,
+                    surface = surface, border = border,
+                    textMain = textMain, textDim = textDim, accent = accent,
+                    onBack = { screen = 0 },
+                    onReplay = { wf -> screen = 0; items += ChatItem.UserText(ChatIds.next(), wf.trigger); replayWorkflow(wf) }
+                )
+                else -> ChatScreen(
+                    ctx = ctx,
+                    accent = accent, surface = surface, innerSurface = innerSurface, border = border,
+                    textMain = textMain, textDim = textDim,
+                    actionBg = actionBg, actionText = actionText,
+                    chatItems = items, input = input,
+                    onInputChange = { input = it },                    busy = busy, listening = listening, partial = partial,
+                    serviceOn = serviceOn, a11yOn = a11yOn,
+                    pendingApproval = pendingApproval,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onOpenPrefs = { screen = 1 },
+                    onSend = { val t = input; input = ""; handleCommand(t) },
+                    onMic = { speech.start(Prefs.voiceLang(ctx)) },
+                    onMicHoldStart = { if (!listening) speech.start(Prefs.voiceLang(ctx)) },
+                    onMicHoldStop = { if (listening) speech.stop() },
+                    onStop = { stopCurrentRun() },
+                    onTool = { tool -> handleCommand(tool) },
+                    onChip = { chip ->
+                        when (chip) {
+                            "youtube" -> handleCommand("YouTube kholo")
+                            "whatsapp" -> handleCommand("WhatsApp kholo")
+                            "call" -> { addAssistant("Kis ko call karun? Naam bolo."); speech.start(Prefs.voiceLang(ctx)) }
+                            "alarm" -> { addAssistant("Alarm ka time bolo — jaise '7 baje ka alarm'."); speech.start(Prefs.voiceLang(ctx)) }
+                            "torch" -> { torchOn = !torchOn; handleCommand(if (torchOn) "torch jalao" else "torch band karo") }
+                        }
+                    },
+                    onSlashCommand = { cmd ->
+                        input = ""
+                        when (cmd) {
+                            "new", "clear" -> newConversation()
+                            "numbers" -> handleCommand(
+                                if (NumberLabels.isEnabled()) "numbers band karo" else "numbers dikhao"
+                            )
+                            "screen" -> handleCommand("screen par kya hai")
+                            "workflows" -> screen = 3
+                        }
+                    },
+                    onWorkflowSave = { item ->
+                        WorkflowStore.save(
+                            ctx,
+                            Workflow(
+                                name = WorkflowStore.defaultName(item.trigger),
+                                trigger = item.trigger,
+                                steps = item.steps,
+                                createdAt = System.currentTimeMillis()
+                            )
+                        )
+                        item.saved = true
+                        item.decided = true
+                    },
+                    onWorkflowSkip = { item -> item.decided = true },
+                    onSetupA11y = {
+                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    },
+                    onSetupService = {
+                        ContextCompat.startForegroundService(ctx, Intent(ctx, AgentForegroundService::class.java))
+                        Prefs.setServiceOn(ctx, true)
+                        serviceOn = true
+                    },
+                    onSetupBubble = {
+                        val uri = Uri.parse("package:" + ctx.packageName)
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    },
+                    onOpenNotifications = {
+                        AgentAccessibilityService.instance?.performGlobalAction(
+                            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+                        )
+                    },
+                    onToggleNumbers = {
+                        handleCommand(if (NumberLabels.isEnabled()) "numbers band karo" else "numbers dikhao")
+                    },
+                    onOpenWorkflows = { screen = 3 }
                 )
             }
         }
@@ -500,24 +814,33 @@ fun UdaiAgentApp(openMicTrigger: Int) {
 @Composable
 fun ChatScreen(
     ctx: Context,
-    accent: Color, surface: Color, border: Color, textMain: Color, textDim: Color,
+    accent: Color, surface: Color, innerSurface: Color, border: Color,
+    textMain: Color, textDim: Color,
     actionBg: Color, actionText: Color,
-    messages: List<ChatMsg>,
+    chatItems: List<ChatItem>,
     input: String, onInputChange: (String) -> Unit,
     busy: Boolean, listening: Boolean, partial: String,
     serviceOn: Boolean, a11yOn: Boolean,
-    onOpenPrefs: () -> Unit, onSend: () -> Unit, onMic: () -> Unit,
+    pendingApproval: ApprovalRequest?,
+    onOpenDrawer: () -> Unit, onOpenPrefs: () -> Unit,
+    onSend: () -> Unit, onMic: () -> Unit,
+    onMicHoldStart: () -> Unit, onMicHoldStop: () -> Unit,
+    onStop: () -> Unit,
     onTool: (String) -> Unit, onChip: (String) -> Unit,
-    onSetupA11y: () -> Unit, onSetupService: () -> Unit, onSetupBubble: () -> Unit
+    onSlashCommand: (String) -> Unit,
+    onWorkflowSave: (ChatItem.WorkflowSavePrompt) -> Unit,
+    onWorkflowSkip: (ChatItem.WorkflowSavePrompt) -> Unit,
+    onSetupA11y: () -> Unit, onSetupService: () -> Unit, onSetupBubble: () -> Unit,
+    onOpenNotifications: () -> Unit, onToggleNumbers: () -> Unit,
+    onOpenWorkflows: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    LaunchedEffect(chatItems.size) {
+        if (chatItems.isNotEmpty()) listState.animateScrollToItem(chatItems.size - 1)
     }
     LaunchedEffect(AgentLog.entries.size) {
-        if (AgentLog.entries.isNotEmpty()) {
-            val idx = messages.size + (if (busy) 1 else 0) + (if (listening) 1 else 0)
-            try { listState.animateScrollToItem(idx) } catch (e: Exception) { }
+        if (AgentLog.entries.isNotEmpty() && chatItems.isNotEmpty()) {
+            try { listState.animateScrollToItem(chatItems.size - 1) } catch (e: Exception) { }
         }
     }
     val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
@@ -525,28 +848,64 @@ fun ChatScreen(
     val bubbleGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
     val setupDone = micGranted && a11yOn && serviceOn && bubbleGranted
     var menuOpen by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
+
+    val slashCommands = listOf(
+        "new" to "New conversation",
+        "clear" to "Conversation saaf karo",
+        "numbers" to "Number labels ON/OFF",
+        "screen" to "Screen par kya hai padho",
+        "workflows" to "Saved workflows"
+    )
+    val showSlash = input.startsWith("/")
+    val slashFiltered = if (showSlash) {
+        val q = input.removePrefix("/").lowercase()
+        slashCommands.filter { it.first.contains(q) }
+    } else emptyList()
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        // Slim flat header (approved design)
+        // Slim flat header
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(onClick = onOpenDrawer) {
+                Icon(Icons.Filled.Menu, contentDescription = "Menu", tint = textMain)
+            }
             Image(
                 painter = painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = "Udai Agent logo",
-                modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.Black)
+                contentDescription = "Phone Agent logo",
+                modifier = Modifier.size(32.dp).clip(CircleShape).background(Color.Black)
             )
-            Spacer(Modifier.width(9.dp))
-            Text("Udai Agent", color = textMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
+            Text("Phone Agent", color = textMain, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             Text(
                 if (serviceOn) "● ON" else "○ OFF",
                 color = if (serviceOn) GreenOk else textDim,
-                fontSize = 13.sp, fontWeight = FontWeight.Bold
+                fontSize = 12.5.sp, fontWeight = FontWeight.Bold
             )
-            IconButton(onClick = onOpenPrefs) {
-                Icon(Icons.Filled.Settings, contentDescription = "App Preferences", tint = textDim)
+            IconButton(onClick = onOpenNotifications) {
+                Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = textDim)
+            }
+            Box {
+                IconButton(onClick = { overflowOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = textDim)
+                }
+                DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (NumberLabels.isEnabled()) "Number labels band karo" else "Number labels dikhao") },
+                        onClick = { overflowOpen = false; onToggleNumbers() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Saved workflows") },
+                        onClick = { overflowOpen = false; onOpenWorkflows() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("App Preferences") },
+                        onClick = { overflowOpen = false; onOpenPrefs() }
+                    )
+                }
             }
         }
 
@@ -555,101 +914,176 @@ fun ChatScreen(
             Surface(color = surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     SetupRow("Mic permission", micGranted, textMain, textDim, accent, null)
-                    SetupRow("Screen Control (YouTube auto-play)", a11yOn, textMain, textDim, accent) { onSetupA11y() }
+                    SetupRow("Screen Control (YouTube auto-play, numbers)", a11yOn, textMain, textDim, accent) { onSetupA11y() }
                     SetupRow("Hamesha ON mode", serviceOn, textMain, textDim, accent) { onSetupService() }
-                    SetupRow("Floating bubble (doosri app par live status)", bubbleGranted, textMain, textDim, accent) { onSetupBubble() }
+                    SetupRow("Floating bubble (doosri app par live status + approval)", bubbleGranted, textMain, textDim, accent) { onSetupBubble() }
                 }
             }
             Spacer(Modifier.height(8.dp))
         }
 
-        // Conversation — poori screen bharti hai, koi khali gap nahi
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
-            contentPadding = PaddingValues(vertical = 4.dp)
-        ) {
-            items(messages) { m ->
-                if (m.fromUser) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Surface(
-                            color = accent,
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.widthIn(max = 300.dp)
-                        ) {
-                            Text(
-                                m.text, color = Color.White, fontSize = 15.sp,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
-                            )
-                        }
-                    }
-                } else {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_launcher_foreground),
-                            contentDescription = null,
-                            modifier = Modifier.size(27.dp).clip(CircleShape).background(Color.Black)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Column(modifier = Modifier.widthIn(max = 300.dp)) {
-                            Surface(color = surface, shape = RoundedCornerShape(20.dp)) {
-                                Text(
-                                    m.text, color = textMain, fontSize = 15.sp,
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
-                                )
+        if (chatItems.size <= 1) {
+            // Empty state — FoneClaw-style brand block + starter prompts
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.height(30.dp))
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                    contentDescription = "Phone Agent",
+                    modifier = Modifier.size(74.dp).clip(CircleShape).background(Color.Black)
+                )
+                Spacer(Modifier.height(14.dp))
+                Text("Bol do. Ho jata hai.", color = textMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "Phone Agent ko bolo kya karna hai — woh karke dega.",
+                    color = textDim, fontSize = 13.5.sp
+                )
+                Spacer(Modifier.height(20.dp))
+                StarterPromptCard("YouTube par Hanuman Chalisa chalao", surface, border, textMain) {
+                    onTool("YouTube par Hanuman Chalisa search karke chalao")
+                }
+                Spacer(Modifier.height(8.dp))
+                StarterPromptCard("Screen par kya hai padho", surface, border, textMain) {
+                    onTool("screen par kya hai")
+                }
+                Spacer(Modifier.height(8.dp))
+                StarterPromptCard("Number labels dikhao", surface, border, textMain) {
+                    onTool("numbers dikhao")
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                items(chatItems, key = { it.id }) { item ->
+                    when (item) {
+                        is ChatItem.UserText -> {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                Surface(
+                                    color = accent,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.widthIn(max = 300.dp)
+                                ) {
+                                    Text(
+                                        item.text, color = Color.White, fontSize = 15.sp,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                                    )
+                                }
                             }
-                            if (m.action != null) {
-                                Spacer(Modifier.height(5.dp))
-                                Surface(color = actionBg, shape = RoundedCornerShape(50)) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = actionText, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(m.action, color = actionText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                        is ChatItem.AssistantText -> {
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(27.dp).clip(CircleShape).background(Color.Black)
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Column(modifier = Modifier.widthIn(max = 310.dp)) {
+                                    Surface(color = surface, shape = RoundedCornerShape(20.dp)) {
+                                        Text(
+                                            item.text, color = textMain, fontSize = 15.sp,
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                                        )
                                     }
+                                    if (item.actionLabel != null) {
+                                        Spacer(Modifier.height(5.dp))
+                                        Surface(color = actionBg, shape = RoundedCornerShape(50)) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = actionText, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(item.actionLabel, color = actionText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        is ChatItem.RunBlock -> RunBlockView(item, surface, innerSurface, textMain, textDim)
+                        is ChatItem.ErrorCard -> ErrorCardView(item, textMain, textDim)
+                        is ChatItem.WorkflowSavePrompt -> WorkflowSavePromptView(
+                            item, surface, textMain, textDim, accent,
+                            onSave = { onWorkflowSave(item) },
+                            onSkip = { onWorkflowSkip(item) }
+                        )
+                    }
+                }
+                if (busy) {
+                    item { Text("Kaam kar raha hoon...", color = accent, fontSize = 13.sp) }
+                }
+                if (listening) {
+                    item {
+                        Text(
+                            "🎤 Sun raha hoon... $partial",
+                            color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                if (AgentLog.entries.isNotEmpty()) {
+                    item {
+                        Surface(color = surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (AgentLog.running) "🔴 LIVE LOG — agent kya kar raha hai" else "📋 Activity Log",
+                                        color = textMain, fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        "Saaf karo", color = accent, fontSize = 11.5.sp,
+                                        modifier = Modifier.clickable { AgentLog.clear() }
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                AgentLog.entries.takeLast(9).forEach { line ->
+                                    Text(line, color = textDim, fontSize = 11.sp)
                                 }
                             }
                         }
                     }
                 }
             }
-            if (busy) {
-                item { Text("Kaam kar raha hoon...", color = accent, fontSize = 13.sp) }
-            }
-            if (listening) {
-                item {
-                    Text(
-                        "🎤 Sun raha hoon... $partial",
-                        color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-            if (AgentLog.entries.isNotEmpty()) {
-                item {
-                    Surface(color = surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (AgentLog.running) "🔴 LIVE LOG — agent kya kar raha hai" else "📋 Activity Log",
-                                    color = textMain, fontSize = 12.sp, fontWeight = FontWeight.Bold
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    "Saaf karo", color = accent, fontSize = 11.5.sp,
-                                    modifier = Modifier.clickable { AgentLog.clear() }
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            AgentLog.entries.takeLast(9).forEach { line ->
-                                Text(line, color = textDim, fontSize = 11.sp)
-                            }
+        }
+
+        // Pinned approval card — composer ke seedha upar, hamesha dikhta hai
+        if (pendingApproval != null) {
+            ApprovalCardView(
+                req = pendingApproval,
+                surface = surface, textMain = textMain, textDim = textDim, accent = accent,
+                onConfirm = { ApprovalGate.resolve(true) },
+                onCancel = { ApprovalGate.resolve(false) }
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+
+        // Slash command menu
+        if (showSlash && slashFiltered.isNotEmpty()) {
+            Surface(color = surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    slashFiltered.forEach { (cmd, desc) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { onSlashCommand(cmd) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("/$cmd", color = accent, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(10.dp))
+                            Text(desc, color = textMain, fontSize = 13.sp)
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(6.dp))
         }
 
         // Shortcut chips — input ke seedha upar
@@ -664,7 +1098,7 @@ fun ChatScreen(
             ShortcutChip("Torch", Icons.Filled.FlashlightOn, surface, border, textMain) { onChip("torch") }
         }
 
-        // Pill input bar (Gemini style) + blue voice button
+        // Pill composer (FoneClaw/Gemini style) + hold-to-talk voice button
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 12.dp)
@@ -688,12 +1122,20 @@ fun ChatScreen(
                                 text = { Text("Neeche scroll karo") },
                                 onClick = { menuOpen = false; onTool("scroll karo") }
                             )
+                            DropdownMenuItem(
+                                text = { Text("Number labels ON/OFF") },
+                                onClick = { menuOpen = false; onSlashCommand("numbers") }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Saved workflows") },
+                                onClick = { menuOpen = false; onSlashCommand("workflows") }
+                            )
                         }
                     }
                     TextField(
                         value = input,
                         onValueChange = onInputChange,
-                        placeholder = { Text("Command likho ya bolo...", color = textDim, fontSize = 14.sp) },
+                        placeholder = { Text("Command likho, bolo, ya / dabao...", color = textDim, fontSize = 14.sp) },
                         modifier = Modifier.weight(1f),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -706,7 +1148,11 @@ fun ChatScreen(
                         ),
                         singleLine = true
                     )
-                    if (input.isNotBlank()) {
+                    if (busy) {
+                        IconButton(onClick = onStop) {
+                            Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = Color(0xFFD93025))
+                        }
+                    } else if (input.isNotBlank() && !showSlash) {
                         IconButton(onClick = onSend) {
                             Icon(Icons.Filled.Send, contentDescription = "Send", tint = accent)
                         }
@@ -718,13 +1164,23 @@ fun ChatScreen(
                 }
             }
             Spacer(Modifier.width(9.dp))
+            // Hold-to-talk: dabaye rakho = sun raha hai, chhodo = bhej diya
             Surface(
                 color = if (listening) Color(0xFFD93025) else accent,
                 shape = CircleShape,
-                modifier = Modifier.size(52.dp).clickable { onMic() }
+                modifier = Modifier.size(52.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = {
+                                onMicHoldStart()
+                                tryAwaitRelease()
+                                onMicHoldStop()
+                            }
+                        )
+                    }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Mic, contentDescription = "Bolkar command do", tint = Color.White, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Filled.Mic, contentDescription = "Dabaye rakho aur bolo", tint = Color.White, modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -770,16 +1226,52 @@ fun ShortcutChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageV
 }
 
 @Composable
+fun SectionHeader(text: String, textDim: Color) {
+    Text(
+        text.uppercase(),
+        color = textDim, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+    )
+}
+
+@Composable
+fun ModelRow(
+    label: String, sublabel: String, selected: Boolean,
+    accent: Color, textMain: Color, textDim: Color, onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 6.dp)
+    ) {
+        Icon(
+            if (selected) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked,
+            contentDescription = label,
+            tint = if (selected) accent else textDim,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(label, color = textMain, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            if (sublabel.isNotBlank()) {
+                Text(sublabel, color = textDim, fontSize = 11.5.sp)
+            }
+        }
+    }
+}
+
+@Composable
 fun PreferencesScreen(
     ctx: Context,
     accent: Color, surface: Color, border: Color, textMain: Color, textDim: Color,
     accentName: String, onAccentChange: (String) -> Unit,
     themeMode: String, onThemeChange: (String) -> Unit,
+    dynamicColor: Boolean, onDynamicColorChange: (Boolean) -> Unit,
     ttsOn: Boolean, onTtsChange: (Boolean) -> Unit,
     voiceLang: String, onVoiceLangChange: (String) -> Unit,
     serviceOn: Boolean, onServiceChange: (Boolean) -> Unit,
     a11yOn: Boolean, onOpenA11y: () -> Unit, onRefreshA11y: () -> Unit,
     onCheckUpdates: () -> Unit, hasUpdate: Boolean, onShowUpdate: () -> Unit,
+    onOpenWorkflows: () -> Unit,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -793,15 +1285,20 @@ fun PreferencesScreen(
     val fetchedList = fetchedRaw.lines().filter { it.isNotBlank() }.map { line ->
         val p = line.split("\t"); p[0] to p.getOrElse(1) { p[0] }
     }
-    val modelChoices = if (fetchedList.isNotEmpty()) listOf("Auto" to "Auto") + fetchedList else ModelOptions
     var autoUpdate by remember { mutableStateOf(Prefs.autoUpdate(ctx)) }
+    var approvalMode by remember { mutableStateOf(Prefs.approvalMode(ctx)) }
+    var numbersOn by remember { mutableStateOf(NumberLabels.isEnabled()) }
+    val workflowCount = remember { WorkflowStore.count(ctx) }
     val lastCheck = Prefs.lastUpdateCheck(ctx)
+    val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+    val overlayGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
 
     LaunchedEffect(Unit) { onRefreshA11y() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Row(
@@ -815,9 +1312,10 @@ fun PreferencesScreen(
             }
         }
 
+        item { SectionHeader("Appearance", textDim) }
         item {
             PrefCard("Appearance", surface, textMain) {
-                Text("Accent color", color = textDim, fontSize = 13.sp)
+                Text("Accent color (theme ka seed)", color = textDim, fontSize = 13.sp)
                 Spacer(Modifier.height(9.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccentOptions.forEach { (name, color) ->
@@ -838,9 +1336,12 @@ fun PreferencesScreen(
                 ThemeOptionRow("Light", "Halka safed theme — din ke liye", themeMode == "Light", accent, textMain, textDim) { onThemeChange("Light") }
                 ThemeOptionRow("Dark", "Gehra gray theme — raat ke liye", themeMode == "Dark", accent, textMain, textDim) { onThemeChange("Dark") }
                 ThemeOptionRow("AMOLED", "Pure black theme — battery bachata hai", themeMode == "AMOLED", accent, textMain, textDim) { onThemeChange("AMOLED") }
+                PrefSwitchRow("Dynamic color (wallpaper se rang)", dynamicColor, accent, textMain) { onDynamicColorChange(it) }
+                Text("Android 12+ par wallpaper ke rang se theme banta hai", color = textDim, fontSize = 11.sp)
             }
         }
 
+        item { SectionHeader("Voice", textDim) }
         item {
             PrefCard("Voice", surface, textMain) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -853,37 +1354,75 @@ fun PreferencesScreen(
             }
         }
 
+        item { SectionHeader("Agent Configuration", textDim) }
         item {
-            PrefCard("Agent", surface, textMain) {
-                PrefSwitchRow("Hamesha ON mode", serviceOn, accent, textMain) { onServiceChange(it) }
-                Text("Notification se agent hamesha ek tap door rahega", color = textDim, fontSize = 12.sp)
+            PrefCard("Approvals aur tools", surface, textMain) {
+                Text("Tool Approval Mode", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "Agent khud se koi bada kaam (app kholna, tap, comment post) kare to pehle tumse poochhe ya nahi — FoneClaw wali safety.",
+                    color = textDim, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                val modes = listOf(
+                    "policy" to ("Policy (recommended)" to "Bade kaam se pehle approval card aayega; tumhare seedhe command bina roke chalenge"),
+                    "strict" to ("Strict" to "Screen padhne/screenshot par bhi approval; har bade kaam par poochhega"),
+                    "auto" to ("Auto approve" to "Sab auto chalega — sirf data delete jaisi cheezon par poochhega"),
+                    "deny" to ("Deny all" to "Approval wale saare kaam roke jayenge")
+                )
+                modes.forEach { (mode, labelDesc) ->
+                    ThemeOptionRow(
+                        labelDesc.first, labelDesc.second, approvalMode == mode,
+                        accent, textMain, textDim
+                    ) {
+                        approvalMode = mode
+                        Prefs.setApprovalMode(ctx, mode)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                PrefSwitchRow("Number labels (screen par numbers)", numbersOn, accent, textMain) { on ->
+                    val svc = AgentAccessibilityService.instance
+                    if (svc != null) {
+                        NumberLabels.setEnabled(svc, on)
+                        numbersOn = on
+                    } else {
+                        numbersOn = false
+                    }
+                }
+                Text(
+                    if (AgentAccessibilityService.instance == null)
+                        "Pehle Screen Control ON karo, phir numbers chalenge"
+                    else
+                        "'Numbers dikhao' bolkar bhi ON/OFF kar sakte ho",
+                    color = textDim, fontSize = 11.sp
+                )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Screen Control", color = textMain, fontSize = 14.sp)
-                        Text("YouTube auto-play, screenshot, scroll ke liye", color = textDim, fontSize = 12.sp)
+                        Text("Saved workflows", color = textMain, fontSize = 14.sp)
+                        Text("$workflowCount workflows — bina AI ke replay hote hain", color = textDim, fontSize = 12.sp)
                     }
-                    Surface(color = if (a11yOn) actionBgLight() else surface, shape = RoundedCornerShape(50)) {
-                        Text(
-                            if (a11yOn) "Enabled ●" else "OFF",
-                            color = if (a11yOn) Color(0xFF137333) else textDim,
-                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
+                    OutlinedButton(onClick = onOpenWorkflows, shape = RoundedCornerShape(50)) {
+                        Text("Dekho", color = accent, fontSize = 12.sp)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = onOpenA11y,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
-                        shape = RoundedCornerShape(20.dp)
-                    ) { Text("Settings", color = Color.White, fontSize = 12.sp) }
                 }
+            }
+        }
+
+        item { SectionHeader("Permissions", textDim) }
+        item {
+            PrefCard("Permissions", surface, textMain) {
+                SetupRow("Mic permission", micGranted, textMain, textDim, accent, null)
+                SetupRow("Screen Control (Accessibility)", a11yOn, textMain, textDim, accent) { onOpenA11y() }
+                SetupRow("Floating bubble (overlay)", overlayGranted, textMain, textDim, accent, null)
+                PrefSwitchRow("Hamesha ON mode", serviceOn, accent, textMain) { onServiceChange(it) }
+                Text("Notification se agent hamesha ek tap door rahega", color = textDim, fontSize = 12.sp)
                 PrefSwitchRow("Auto update check (app khulne par)", autoUpdate, accent, textMain) {
                     autoUpdate = it; Prefs.setAutoUpdate(ctx, it)
                 }
             }
         }
 
+        item { SectionHeader("Gemini API", textDim) }
         item {
             PrefCard("Gemini API", surface, textMain) {
                 Text("API Key", color = textDim, fontSize = 13.sp)
@@ -901,33 +1440,36 @@ fun PreferencesScreen(
                     ),
                     shape = RoundedCornerShape(50)
                 )
-                Spacer(Modifier.height(10.dp))
-                Text("Model select karo", color = textDim, fontSize = 13.sp)
-                Spacer(Modifier.height(7.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Spacer(Modifier.height(12.dp))
+                Text("Choose a model", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Text("Online Models", color = textDim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                ModelRow(
+                    "Auto", "Jo model pehle jawab de, wahi chalega",
+                    modelPref == "Auto", accent, textMain, textDim
                 ) {
-                    modelChoices.forEach { (id, label) ->
-                        LangChip(label, modelPref == id, accent, surface, textMain) {
-                            modelPref = id
-                            Prefs.setModel(ctx, id)
-                            apiStatus = ""
-                            apiOk = null
+                    modelPref = "Auto"; Prefs.setModel(ctx, "Auto"); apiStatus = ""; apiOk = null
+                }
+                if (fetchedList.isNotEmpty()) {
+                    Text("Tumhari key ke models (live)", color = textDim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    fetchedList.forEach { (id, label) ->
+                        ModelRow(label, id, modelPref == id, accent, textMain, textDim) {
+                            modelPref = id; Prefs.setModel(ctx, id); apiStatus = ""; apiOk = null
+                        }
+                    }
+                } else {
+                    Text("Built-in models", color = textDim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    ModelOptions.filter { it.first != "Auto" }.forEach { (id, label) ->
+                        ModelRow(label, id, modelPref == id, accent, textMain, textDim) {
+                            modelPref = id; Prefs.setModel(ctx, id); apiStatus = ""; apiOk = null
                         }
                     }
                 }
-                Spacer(Modifier.height(4.dp))
                 Text(
-                    when {
-                        fetchedList.isNotEmpty() ->
-                            "Ye ${fetchedList.size} models tumhari API key se live aaye hain." +
-                                if (modelPref == "Auto") " Auto: jo model pehle jawab de, wahi chalega."
-                                else " Sirf yahi model chalega — Test API se check kar lo."
-                        modelPref == "Auto" ->
-                            "Auto: jo model pehle jawab de, wahi chalega. Apni key ke asli models dekhne ke liye neeche 'Models load karo' dabao."
-                        else -> "Sirf yahi model chalega — Test API se pehle check kar lo."
-                    },
+                    if (fetchedList.isNotEmpty())
+                        "Ye ${fetchedList.size} models tumhari API key se live aaye hain."
+                    else
+                        "Apni key ke asli models dekhne ke liye neeche 'Models load karo' dabao.",
                     color = textDim, fontSize = 11.sp
                 )
                 Spacer(Modifier.height(9.dp))
@@ -1009,9 +1551,10 @@ fun PreferencesScreen(
             }
         }
 
+        item { SectionHeader("About", textDim) }
         item {
             PrefCard("Updates", surface, textMain) {
-                Text("Version ${BuildConfig.VERSION_NAME}", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("Phone Agent v${BuildConfig.VERSION_NAME}", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text(
                     if (lastCheck > 0) "Last checked: " + SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(lastCheck))
                     else "Abhi tak check nahi hua",
@@ -1034,7 +1577,7 @@ fun PreferencesScreen(
 
         item {
             Text(
-                "App Preferences • v${BuildConfig.VERSION_NAME} • AI Assistant",
+                "Phone Agent • v${BuildConfig.VERSION_NAME} • AI Assistant",
                 color = textDim, fontSize = 11.sp,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -1043,7 +1586,85 @@ fun PreferencesScreen(
     }
 }
 
-private fun actionBgLight() = Color(0xFFE6F4EA)
+@Composable
+fun WorkflowsScreen(
+    ctx: Context,
+    surface: Color, border: Color, textMain: Color, textDim: Color, accent: Color,
+    onBack: () -> Unit,
+    onReplay: (Workflow) -> Unit
+) {
+    var workflows by remember { mutableStateOf(WorkflowStore.load(ctx)) }
+    val dateFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = textMain)
+                }
+                Text("Saved Workflows", color = textMain, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        item {
+            Text(
+                "Ye kaam pehle successfully ho chuke hain. Wahi command dobara doge to bina AI ke, seedha replay ho jayega.",
+                color = textDim, fontSize = 12.5.sp
+            )
+        }
+        if (workflows.isEmpty()) {
+            item {
+                Surface(color = surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Abhi koi workflow save nahi hai", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Koi multi-step kaam (jaise 'YouTube kholkar gana chalao') successfully hone ke baad agent save karne ko poochhega.",
+                            color = textDim, fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
+        }
+        items(workflows, key = { it.createdAt }) { wf ->
+            Surface(color = surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Replay, contentDescription = null, tint = accent, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(wf.name, color = textMain, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text("\"${wf.trigger}\"", color = textDim, fontSize = 12.sp)
+                    Text(
+                        "${wf.steps.size} steps • " + (if (wf.createdAt > 0) dateFmt.format(Date(wf.createdAt)) else ""),
+                        color = textDim, fontSize = 11.5.sp
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onReplay(wf) },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(50)
+                        ) { Text("Chalao", color = Color.White, fontSize = 13.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                WorkflowStore.delete(ctx, wf)
+                                workflows = WorkflowStore.load(ctx)
+                            },
+                            shape = RoundedCornerShape(50)
+                        ) { Text("Delete", fontSize = 13.sp) }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(10.dp)) }
+    }
+}
 
 val ModelOptions = listOf(
     "Auto" to "Auto",
