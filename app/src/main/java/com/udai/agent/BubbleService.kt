@@ -135,6 +135,14 @@ class BubbleService : Service() {
         panel?.visibility = if (open) View.VISIBLE else View.GONE
     }
 
+    /** Floating bar se seedha voice command: app khulta hai aur mic turant ON. */
+    private fun openAppWithMic() {
+        val open = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("open_mic", true)
+        startActivity(open)
+    }
+
     private fun addBubble() {
         wm = getSystemService(WindowManager::class.java)
         val density = resources.displayMetrics.density
@@ -165,6 +173,13 @@ class BubbleService : Service() {
             isSingleLine = false
             maxLines = 2
         }
+        val micBtn = TextView(this).apply {
+            text = "🎤"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setPadding(dp(4), dp(9), dp(4), dp(9))
+            setOnClickListener { openAppWithMic() }
+        }
         val stop = TextView(this).apply {
             text = "✕"
             setTextColor(0xFFFF8A80.toInt())
@@ -179,6 +194,7 @@ class BubbleService : Service() {
             orientation = LinearLayout.HORIZONTAL
             background = pillBg
             addView(label)
+            addView(micBtn)
             addView(stop)
         }
 
@@ -253,6 +269,12 @@ class BubbleService : Service() {
                 setOnClickListener { onClick() }
             }
         }
+        val micRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+            val micChip = chip("🎤 Bolkar command do") { openAppWithMic() }
+            addView(micChip)
+        }
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, 0)
@@ -309,6 +331,7 @@ class BubbleService : Service() {
             addView(panelTitle)
             addView(panelStatus)
             addView(approvalBox)
+            addView(micRow)
             addView(chipRow)
             addView(chipRow2)
         }

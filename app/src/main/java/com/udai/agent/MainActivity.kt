@@ -137,11 +137,14 @@ fun AgentContent(
     var screen by remember { mutableIntStateOf(0) } // 0 chat, 1 preferences, 2 browser, 3 workflows
     var ttsOn by remember { mutableStateOf(Prefs.ttsOn(ctx)) }
     var voiceLang by remember { mutableStateOf(Prefs.voiceLang(ctx)) }
+    var appLang by remember { mutableStateOf(Prefs.appLang(ctx)) }
+    val S = Strings.of(appLang)
 
     val actionBg = if (dark) Color(0xFF1E3A2A) else Color(0xFFE6F4EA)
     val actionText = if (dark) Color(0xFF7BD88F) else Color(0xFF137333)
 
-    val greeting = "Namaste! Main Phone Agent hoon. Bolo, kya karna hai?"
+    val greeting = if (appLang == "en") "Hello! I'm Phone Agent. Tell me — what should I do?"
+        else "Namaste! Main Phone Agent hoon. Bolo, kya karna hai?"
     val items = remember {
         mutableStateListOf<ChatItem>(ChatItem.AssistantText(ChatIds.next(), greeting))
     }
@@ -155,24 +158,61 @@ fun AgentContent(
     var runJob by remember { mutableStateOf<Job?>(null) }
     val pendingApproval by ApprovalGate.pending
 
-    // ---------- TTS ----------
+    // ---------- TTS (v3.0: realistic awaaz — phone ki sabse achhi voice khud chunti hai) ----------
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+    var ttsVoices by remember { mutableStateOf<List<String>>(emptyList()) }
+    var ttsVoice by remember { mutableStateOf(Prefs.ttsVoice(ctx)) }
+
+    fun applyTtsVoice(engine: TextToSpeech) {
+        val langCode = Prefs.voiceLang(ctx)
+        val locale = if (langCode == "en") Locale("en", "IN") else Locale("hi", "IN")
+        val r = engine.setLanguage(locale)
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale.ENGLISH)
+        }
+        try {
+            val lang = if (langCode == "en") "en" else "hi"
+            val candidates = engine.voices.filter { v ->
+                v.locale.language == lang && !(v.features?.contains("notInstalled") ?: false)
+            }
+            ttsVoices = candidates.sortedByDescending { it.quality }.map { it.name }
+            val chosen = candidates.firstOrNull { it.name == Prefs.ttsVoice(ctx) }
+                ?: candidates.sortedWith(
+                    compareBy(
+                        { v: android.speech.tts.Voice -> if (v.locale.country == "IN") 1 else 0 },
+                        { v: android.speech.tts.Voice -> v.quality }
+                    )
+                ).lastOrNull()
+            if (chosen != null) engine.voice = chosen
+        } catch (e: Exception) { }
+        engine.setPitch(1.0f)
+        engine.setSpeechRate(0.97f)
+    }
+
     DisposableEffect(Unit) {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(ctx) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val r = engine?.setLanguage(Locale("hi", "IN"))
-                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    engine?.setLanguage(Locale.ENGLISH)
-                }
-            }
+            if (status == TextToSpeech.SUCCESS) engine?.let { applyTtsVoice(it) }
         }
         tts = engine
         onDispose { engine.shutdown() }
     }
     fun speak(text: String) {
-        if (Prefs.ttsOn(ctx) && text.isNotBlank()) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
+        if (!Prefs.ttsOn(ctx) || text.isBlank()) return
+        val e = tts ?: return
+        // Emoji/symbols hatao aur lambe jawab sentences mein todkar chhote
+        // pauses ke saath bolo — awaaz zyada natural lagti hai.
+        val clean = text.replace(Regex("[\\p{So}]"), "").replace(Regex("\\s+"), " ").trim()
+        if (clean.isBlank()) return
+        val parts = clean.split(Regex("(?<=[.!?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size <= 1 || clean.length <= 140) {
+            e.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "agent")
+        } else {
+            e.speak(parts.first(), TextToSpeech.QUEUE_FLUSH, null, "agent0")
+            parts.drop(1).forEachIndexed { i, p ->
+                e.playSilentUtterance(140, TextToSpeech.QUEUE_ADD, "pause$i")
+                e.speak(p, TextToSpeech.QUEUE_ADD, null, "agent${i + 1}")
+            }
         }
     }
     fun addAssistant(text: String, action: String? = null) {
@@ -349,7 +389,7 @@ fun AgentContent(
             if (multiStep) {
                 val block = newRunBlock("Plan", "Plan bana raha hoon…")
                 startBubble()
-                val out = when (val pr = GeminiBrain.plan(command, key, Prefs.model(ctx))) {
+                val out = when (val pr = GeminiBrain.plan(command, key, Prefs.model(ctx), Prefs.autoModel(ctx), appLang)) {
                     is PlanResult.Ok -> {
                         block.thinking = pr.reply
                         StepExecutor.reporter = reporterFor(block)
@@ -391,7 +431,7 @@ fun AgentContent(
                     val actions = try { ScreenActions.refresh(svc) } catch (e: Exception) { emptyList() }
                     if (actions.isNotEmpty()) {
                         when (val br = GeminiBrain.decideOnScreen(
-                            command, ScreenActions.formatForPrompt(actions), key, Prefs.model(ctx)
+                            command, ScreenActions.formatForPrompt(actions), key, Prefs.model(ctx), Prefs.autoModel(ctx), appLang
                         )) {
                             is BrainResult.Ok -> decision = br.decision
                             is BrainResult.Error -> brainError = br.message
@@ -399,7 +439,7 @@ fun AgentContent(
                     }
                 }
                 if (decision == null && brainError == null) {
-                    when (val br = GeminiBrain.decide(command, key, Prefs.model(ctx))) {
+                    when (val br = GeminiBrain.decide(command, key, Prefs.model(ctx), Prefs.autoModel(ctx), appLang)) {
                         is BrainResult.Ok -> decision = br.decision
                         is BrainResult.Error -> brainError = br.message
                     }
@@ -663,6 +703,19 @@ fun AgentContent(
                     onTtsChange = { on -> ttsOn = on; Prefs.setTtsOn(ctx, on) },
                     voiceLang = voiceLang,
                     onVoiceLangChange = { l -> voiceLang = l; Prefs.setVoiceLang(ctx, l) },
+                    S = S,
+                    appLang = appLang,
+                    onAppLangChange = { l ->
+                        appLang = l; Prefs.setAppLang(ctx, l)
+                        voiceLang = l; Prefs.setVoiceLang(ctx, l)
+                        tts?.let { applyTtsVoice(it) }
+                    },
+                    ttsVoices = ttsVoices,
+                    ttsVoice = ttsVoice,
+                    onTtsVoiceChange = { name ->
+                        ttsVoice = name; Prefs.setTtsVoice(ctx, name)
+                        tts?.let { applyTtsVoice(it) }
+                    },
                     serviceOn = serviceOn,
                     onServiceChange = { on ->
                         if (on) {
@@ -693,6 +746,7 @@ fun AgentContent(
                 )
                 else -> ChatScreen(
                     ctx = ctx,
+                    S = S,
                     accent = accent, surface = surface, innerSurface = innerSurface, border = border,
                     textMain = textMain, textDim = textDim,
                     actionBg = actionBg, actionText = actionText,
@@ -827,6 +881,7 @@ fun AgentContent(
 @Composable
 fun ChatScreen(
     ctx: Context,
+    S: UiStrings,
     accent: Color, surface: Color, innerSurface: Color, border: Color,
     textMain: Color, textDim: Color,
     actionBg: Color, actionText: Color,
@@ -894,7 +949,7 @@ fun ChatScreen(
             Text("Phone Agent", color = textMain, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             Text(
-                if (serviceOn) "● ON" else "○ OFF",
+                if (serviceOn) S.on else S.off,
                 color = if (serviceOn) GreenOk else textDim,
                 fontSize = 12.5.sp, fontWeight = FontWeight.Bold
             )
@@ -907,15 +962,15 @@ fun ChatScreen(
                 }
                 DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                     DropdownMenuItem(
-                        text = { Text(if (NumberLabels.isEnabled()) "Number labels band karo" else "Number labels dikhao") },
+                        text = { Text(if (NumberLabels.isEnabled()) S.menuNumbersOn else S.menuNumbersOff) },
                         onClick = { overflowOpen = false; onToggleNumbers() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Saved workflows") },
+                        text = { Text(S.menuWorkflows) },
                         onClick = { overflowOpen = false; onOpenWorkflows() }
                     )
                     DropdownMenuItem(
-                        text = { Text("App Preferences") },
+                        text = { Text(S.menuPrefs) },
                         onClick = { overflowOpen = false; onOpenPrefs() }
                     )
                 }
@@ -926,10 +981,10 @@ fun ChatScreen(
         if (!setupDone) {
             Surface(color = surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    SetupRow("Mic permission", micGranted, textMain, textDim, accent, null)
-                    SetupRow("Screen Control (YouTube auto-play, numbers)", a11yOn, textMain, textDim, accent) { onSetupA11y() }
-                    SetupRow("Hamesha ON mode", serviceOn, textMain, textDim, accent) { onSetupService() }
-                    SetupRow("Floating bubble (doosri app par live status + approval)", bubbleGranted, textMain, textDim, accent) { onSetupBubble() }
+                    SetupRow(S.setupMic, micGranted, textMain, textDim, accent, null)
+                    SetupRow(S.setupScreen, a11yOn, textMain, textDim, accent) { onSetupA11y() }
+                    SetupRow(S.setupAlwaysOn, serviceOn, textMain, textDim, accent) { onSetupService() }
+                    SetupRow(S.setupBubble, bubbleGranted, textMain, textDim, accent) { onSetupBubble() }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -948,22 +1003,22 @@ fun ChatScreen(
                     modifier = Modifier.size(74.dp).clip(CircleShape).background(Color.Black)
                 )
                 Spacer(Modifier.height(14.dp))
-                Text("Bol do. Ho jata hai.", color = textMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(S.emptyTitle, color = textMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    "Phone Agent ko bolo kya karna hai — woh karke dega.",
+                    S.emptySub,
                     color = textDim, fontSize = 13.5.sp
                 )
                 Spacer(Modifier.height(20.dp))
-                StarterPromptCard("YouTube par Hanuman Chalisa chalao", surface, border, textMain) {
+                StarterPromptCard(S.starter1, surface, border, textMain) {
                     onTool("YouTube par Hanuman Chalisa search karke chalao")
                 }
                 Spacer(Modifier.height(8.dp))
-                StarterPromptCard("Screen par kya hai padho", surface, border, textMain) {
+                StarterPromptCard(S.starter2, surface, border, textMain) {
                     onTool("screen par kya hai")
                 }
                 Spacer(Modifier.height(8.dp))
-                StarterPromptCard("Number labels dikhao", surface, border, textMain) {
+                StarterPromptCard(S.starter3, surface, border, textMain) {
                     onTool("numbers dikhao")
                 }
             }
@@ -1036,7 +1091,7 @@ fun ChatScreen(
                 if (listening) {
                     item {
                         Text(
-                            "🎤 Sun raha hoon... $partial",
+                            S.listening + " " + partial,
                             color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium
                         )
                     }
@@ -1106,9 +1161,9 @@ fun ChatScreen(
         ) {
             ShortcutChip("YouTube", Icons.Filled.SmartDisplay, surface, border, textMain) { onChip("youtube") }
             ShortcutChip("WhatsApp", Icons.Filled.Chat, surface, border, textMain) { onChip("whatsapp") }
-            ShortcutChip("Call", Icons.Filled.Call, surface, border, textMain) { onChip("call") }
-            ShortcutChip("Alarm", Icons.Filled.Alarm, surface, border, textMain) { onChip("alarm") }
-            ShortcutChip("Torch", Icons.Filled.FlashlightOn, surface, border, textMain) { onChip("torch") }
+            ShortcutChip(S.chipCall, Icons.Filled.Call, surface, border, textMain) { onChip("call") }
+            ShortcutChip(S.chipAlarm, Icons.Filled.Alarm, surface, border, textMain) { onChip("alarm") }
+            ShortcutChip(S.chipTorch, Icons.Filled.FlashlightOn, surface, border, textMain) { onChip("torch") }
         }
 
         // Pill composer (FoneClaw/Gemini style) + hold-to-talk voice button
@@ -1124,23 +1179,23 @@ fun ChatScreen(
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text("Screenshot lo") },
+                                text = { Text(S.toolScreenshot) },
                                 onClick = { menuOpen = false; onTool("screenshot lo") }
                             )
                             DropdownMenuItem(
-                                text = { Text("Screen par kya hai padho") },
+                                text = { Text(S.toolReadScreen) },
                                 onClick = { menuOpen = false; onTool("screen par kya hai") }
                             )
                             DropdownMenuItem(
-                                text = { Text("Neeche scroll karo") },
+                                text = { Text(S.toolScroll) },
                                 onClick = { menuOpen = false; onTool("scroll karo") }
                             )
                             DropdownMenuItem(
-                                text = { Text("Number labels ON/OFF") },
+                                text = { Text(S.toolNumbers) },
                                 onClick = { menuOpen = false; onSlashCommand("numbers") }
                             )
                             DropdownMenuItem(
-                                text = { Text("Saved workflows") },
+                                text = { Text(S.toolWorkflows) },
                                 onClick = { menuOpen = false; onSlashCommand("workflows") }
                             )
                         }
@@ -1148,7 +1203,7 @@ fun ChatScreen(
                     TextField(
                         value = input,
                         onValueChange = onInputChange,
-                        placeholder = { Text("Command likho, bolo, ya / dabao...", color = textDim, fontSize = 14.sp) },
+                        placeholder = { Text(S.inputHint, color = textDim, fontSize = 14.sp) },
                         modifier = Modifier.weight(1f),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -1169,31 +1224,25 @@ fun ChatScreen(
                         IconButton(onClick = onSend) {
                             Icon(Icons.Filled.Send, contentDescription = "Send", tint = accent)
                         }
-                    } else {
-                        IconButton(onClick = onMic) {
-                            Icon(Icons.Filled.Mic, contentDescription = "Voice", tint = textDim)
+                    } else if (listening) {
+                        IconButton(onClick = onMicHoldStop) {
+                            Icon(Icons.Filled.Stop, contentDescription = "Stop listening", tint = Color(0xFFD93025))
                         }
                     }
+                    // v3.0 fix: pill ke andar wala duplicate mic hata diya —
+                    // mic sirf ek hai: bagal wala neela round button.
                 }
             }
             Spacer(Modifier.width(9.dp))
-            // Hold-to-talk: dabaye rakho = sun raha hai, chhodo = bhej diya
+            // Ek hi mic button: ek tap = sunna shuru, dusra tap = band karke bhej do
             Surface(
                 color = if (listening) Color(0xFFD93025) else accent,
                 shape = CircleShape,
                 modifier = Modifier.size(52.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onPress = {
-                                onMicHoldStart()
-                                tryAwaitRelease()
-                                onMicHoldStop()
-                            }
-                        )
-                    }
+                    .clickable { if (listening) onMicHoldStop() else onMicHoldStart() }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Mic, contentDescription = "Dabaye rakho aur bolo", tint = Color.White, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Filled.Mic, contentDescription = "Voice", tint = Color.White, modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -1281,6 +1330,9 @@ fun PreferencesScreen(
     dynamicColor: Boolean, onDynamicColorChange: (Boolean) -> Unit,
     ttsOn: Boolean, onTtsChange: (Boolean) -> Unit,
     voiceLang: String, onVoiceLangChange: (String) -> Unit,
+    S: UiStrings,
+    appLang: String, onAppLangChange: (String) -> Unit,
+    ttsVoices: List<String>, ttsVoice: String, onTtsVoiceChange: (String) -> Unit,
     serviceOn: Boolean, onServiceChange: (Boolean) -> Unit,
     a11yOn: Boolean, onOpenA11y: () -> Unit, onRefreshA11y: () -> Unit,
     onCheckUpdates: () -> Unit, hasUpdate: Boolean, onShowUpdate: () -> Unit,
@@ -1299,6 +1351,8 @@ fun PreferencesScreen(
         val p = line.split("\t"); p[0] to p.getOrElse(1) { p[0] }
     }
     var autoUpdate by remember { mutableStateOf(Prefs.autoUpdate(ctx)) }
+    var autoModel by remember { mutableStateOf(Prefs.autoModel(ctx)) }
+    var picking by remember { mutableStateOf(false) }
     var approvalMode by remember { mutableStateOf(Prefs.approvalMode(ctx)) }
     var numbersOn by remember { mutableStateOf(NumberLabels.isEnabled()) }
     var showWhatsNew by remember { mutableStateOf(false) }
@@ -1322,14 +1376,14 @@ fun PreferencesScreen(
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = textMain)
                 }
-                Text("App Preferences", color = textMain, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                Text(S.prefsTitle, color = textMain, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
-        item { SectionHeader("Appearance", textDim) }
+        item { SectionHeader(S.secAppearance, textDim) }
         item {
             PrefCard("Appearance", surface, textMain) {
-                Text("Accent color (theme ka seed)", color = textDim, fontSize = 13.sp)
+                Text(S.accentLabel, color = textDim, fontSize = 13.sp)
                 Spacer(Modifier.height(9.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccentOptions.forEach { (name, color) ->
@@ -1345,30 +1399,44 @@ fun PreferencesScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Text("Theme mode", color = textDim, fontSize = 13.sp)
+                Text(S.themeLabel, color = textDim, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
-                ThemeOptionRow("Light", "Halka safed theme — din ke liye", themeMode == "Light", accent, textMain, textDim) { onThemeChange("Light") }
-                ThemeOptionRow("Dark", "Gehra gray theme — raat ke liye", themeMode == "Dark", accent, textMain, textDim) { onThemeChange("Dark") }
-                ThemeOptionRow("AMOLED", "Pure black theme — battery bachata hai", themeMode == "AMOLED", accent, textMain, textDim) { onThemeChange("AMOLED") }
-                PrefSwitchRow("Dynamic color (wallpaper se rang)", dynamicColor, accent, textMain) { onDynamicColorChange(it) }
-                Text("Android 12+ par wallpaper ke rang se theme banta hai", color = textDim, fontSize = 11.sp)
+                ThemeOptionRow(S.themeLight, S.themeLightDesc, themeMode == "Light", accent, textMain, textDim) { onThemeChange("Light") }
+                ThemeOptionRow(S.themeDark, S.themeDarkDesc, themeMode == "Dark", accent, textMain, textDim) { onThemeChange("Dark") }
+                ThemeOptionRow(S.themeAmoled, S.themeAmoledDesc, themeMode == "AMOLED", accent, textMain, textDim) { onThemeChange("AMOLED") }
+                PrefSwitchRow(S.dynamicColor, dynamicColor, accent, textMain) { onDynamicColorChange(it) }
+                Text(S.dynamicColorNote, color = textDim, fontSize = 11.sp)
             }
         }
 
-        item { SectionHeader("Voice", textDim) }
+        item { SectionHeader(S.secLanguage, textDim) }
         item {
-            PrefCard("Voice", surface, textMain) {
+            PrefCard(S.secLanguage, surface, textMain) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Bolne ki bhasha", color = textMain, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    LangChip("Hindi", voiceLang == "hi", accent, surface, textMain) { onVoiceLangChange("hi") }
+                    Text(S.appLanguage, color = textMain, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    LangChip("English", appLang == "en", accent, surface, textMain) { onAppLangChange("en") }
                     Spacer(Modifier.width(8.dp))
-                    LangChip("English", voiceLang == "en", accent, surface, textMain) { onVoiceLangChange("en") }
+                    LangChip("हिंदी", appLang == "hi", accent, surface, textMain) { onAppLangChange("hi") }
                 }
-                PrefSwitchRow("Jawab bolkar sunao (TTS)", ttsOn, accent, textMain) { onTtsChange(it) }
+                Spacer(Modifier.height(4.dp))
+                Text(S.appLanguageNote, color = textDim, fontSize = 11.5.sp)
             }
         }
 
-        item { SectionHeader("Agent Configuration", textDim) }
+        item { SectionHeader(S.secVoice, textDim) }
+        item {
+            PrefCard(S.secVoice, surface, textMain) {
+                Text(S.voiceLabel, color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                ModelRow(S.voiceAuto, "", ttsVoice.isBlank(), accent, textMain, textDim) { onTtsVoiceChange("") }
+                ttsVoices.take(6).forEach { name ->
+                    ModelRow(name, "", ttsVoice == name, accent, textMain, textDim) { onTtsVoiceChange(name) }
+                }
+                PrefSwitchRow(S.ttsSpeak, ttsOn, accent, textMain) { onTtsChange(it) }
+            }
+        }
+
+        item { SectionHeader(S.secAgent, textDim) }
         item {
             PrefCard("Approvals aur tools", surface, textMain) {
                 Text("Tool Approval Mode", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -1422,21 +1490,21 @@ fun PreferencesScreen(
             }
         }
 
-        item { SectionHeader("Permissions", textDim) }
+        item { SectionHeader(S.secPermissions, textDim) }
         item {
             PrefCard("Permissions", surface, textMain) {
-                SetupRow("Mic permission", micGranted, textMain, textDim, accent, null)
-                SetupRow("Screen Control (Accessibility)", a11yOn, textMain, textDim, accent) { onOpenA11y() }
-                SetupRow("Floating bubble (overlay)", overlayGranted, textMain, textDim, accent, null)
-                PrefSwitchRow("Hamesha ON mode", serviceOn, accent, textMain) { onServiceChange(it) }
-                Text("Notification se agent hamesha ek tap door rahega", color = textDim, fontSize = 12.sp)
-                PrefSwitchRow("Auto update check (app khulne par)", autoUpdate, accent, textMain) {
+                SetupRow(S.setupMic, micGranted, textMain, textDim, accent, null)
+                SetupRow(S.permScreen, a11yOn, textMain, textDim, accent) { onOpenA11y() }
+                SetupRow(S.permBubble, overlayGranted, textMain, textDim, accent, null)
+                PrefSwitchRow(S.alwaysOn, serviceOn, accent, textMain) { onServiceChange(it) }
+                Text(S.alwaysOnNote, color = textDim, fontSize = 12.sp)
+                PrefSwitchRow(S.autoUpdate, autoUpdate, accent, textMain) {
                     autoUpdate = it; Prefs.setAutoUpdate(ctx, it)
                 }
             }
         }
 
-        item { SectionHeader("Gemini API", textDim) }
+        item { SectionHeader(S.secApi, textDim) }
         item {
             PrefCard("Gemini API", surface, textMain) {
                 Text("API Key", color = textDim, fontSize = 13.sp)
@@ -1455,17 +1523,18 @@ fun PreferencesScreen(
                     shape = RoundedCornerShape(50)
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("Choose a model", color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(S.chooseModel, color = textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(4.dp))
                 Text("Online Models", color = textDim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 ModelRow(
-                    "Auto", "Jo model pehle jawab de, wahi chalega",
+                    S.modelAuto,
+                    if (autoModel.isNotBlank()) S.autoPickedFmt.format(autoModel) else S.modelAutoDesc,
                     modelPref == "Auto", accent, textMain, textDim
                 ) {
                     modelPref = "Auto"; Prefs.setModel(ctx, "Auto"); apiStatus = ""; apiOk = null
                 }
                 if (fetchedList.isNotEmpty()) {
-                    Text("Tumhari key ke models (live)", color = textDim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(S.yourModels, color = textDim, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     fetchedList.forEach { (id, label) ->
                         ModelRow(label, id, modelPref == id, accent, textMain, textDim) {
                             modelPref = id; Prefs.setModel(ctx, id); apiStatus = ""; apiOk = null
@@ -1504,10 +1573,21 @@ fun PreferencesScreen(
                             apiStatus = "Test ho raha hai..."
                             apiOk = null
                             scope.launch {
-                                when (val r = GeminiBrain.test(keyText, modelPref)) {
+                                when (val r = GeminiBrain.test(keyText, modelPref, Prefs.autoModel(ctx))) {
                                     is BrainResult.Ok -> {
                                         apiStatus = "● Connected — ${r.model} jawab de raha hai"
                                         apiOk = true
+                                        // Pehli baar connect hote hi best model khud pick kar lo
+                                        if (Prefs.autoModel(ctx).isBlank()) {
+                                            when (val p = GeminiBrain.autoPick(keyText)) {
+                                                is PickResult.Ok -> {
+                                                    autoModel = p.id
+                                                    Prefs.setAutoModel(ctx, p.id)
+                                                    apiStatus = "● Connected — " + S.autoPickedFmt.format(p.display)
+                                                }
+                                                is PickResult.Error -> { }
+                                            }
+                                        }
                                     }
                                     is BrainResult.Error -> {
                                         apiStatus = r.message
@@ -1552,6 +1632,35 @@ fun PreferencesScreen(
                     enabled = !loadingModels,
                     shape = RoundedCornerShape(50)
                 ) { Text(if (loadingModels) "Load ho raha hai..." else "🔄 Is key ke models load karo", color = accent) }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        Prefs.setGeminiKey(ctx, keyText)
+                        picking = true
+                        apiStatus = S.autoPicking
+                        apiOk = null
+                        scope.launch {
+                            when (val p = GeminiBrain.autoPick(keyText)) {
+                                is PickResult.Ok -> {
+                                    autoModel = p.id
+                                    Prefs.setAutoModel(ctx, p.id)
+                                    modelPref = "Auto"; Prefs.setModel(ctx, "Auto")
+                                    apiStatus = "✓ " + S.autoPickedFmt.format(p.display + " (" + p.id + ")")
+                                    apiOk = true
+                                }
+                                is PickResult.Error -> {
+                                    apiStatus = p.message
+                                    apiOk = false
+                                }
+                            }
+                            picking = false
+                        }
+                    },
+                    enabled = !picking,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (picking) S.autoPicking else S.autoPick, color = Color.White) }
                 if (apiStatus.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(

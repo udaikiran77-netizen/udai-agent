@@ -7,23 +7,29 @@ package com.udai.agent
  */
 object WhatsNew {
 
-    const val CURRENT_VERSION = "2.0.0"
+    const val CURRENT_VERSION = "3.0.0"
 
     val currentBullets: List<String> = listOf(
-        "Naya naam aur naya logo: Udai Agent ab Phone Agent hai, blue-violet icon ke saath",
-        "FoneClaw-style naya UI: chat-first home, Thinking block aur har step ke tool cards",
-        "Approval cards: bada kaam (comment post, message bhejna jaisa) karne se pehle app tumse Confirm/Cancel poochhega",
-        "Number labels: \"numbers dikhao\" bolo — screen ke har button par number chip; \"tap 5\" bolkar dabao",
-        "Screen-aware agent: Gemini ko sirf wahi actions milte hain jo screen par sach mein maujood hain",
-        "Local commands bina AI/internet ke: back, home, recents, scroll, torch, volume, app kholo, label tap",
-        "Workflow replay: successful multi-step kaam save karo, agli baar bina AI call ke dobara chalega",
-        "Floating bubble panel: dusri app ke upar se status dekho aur approval do",
-        "Update mein kya badla, ab download se PEHLE dikhega — yahi What's new screen"
+        "UI fix: duplicate mic button hata diya — ab mic sirf ek hai (neela round button)",
+        "App language setting ab sach mein kaam karti hai: English ya Hindi — poora interface, awaaz aur jawab badal jata hai",
+        "Realistic awaaz: phone ki sabse achhi voice auto-pick; Settings mein voice chun bhi sakte ho",
+        "Pause fix: bolte waqt rukne par mic turant band nahi hota — ~3 second tak sunta hai",
+        "Auto model pick: key ke saare models check karke best model khud chunta hai aur test karta hai",
+        "Floating bar mein mic button — doosri app chalate hue bhi bolkar command do",
+        "Naya command: 'phone ki jaankari batao' — battery, storage, brightness, volume, Wi-Fi sab turant",
+        "UI polish: saaf composer aur behtar labels"
     )
 
     /** Version history, naye se purana. */
     val history: List<Pair<String, List<String>>> = listOf(
-        "2.0.0" to currentBullets,
+        "3.0.0" to currentBullets,
+        "2.0.0" to listOf(
+            "Naya naam aur naya logo: Udai Agent ab Phone Agent hai, blue-violet icon ke saath",
+            "FoneClaw-style naya UI: chat-first home, Thinking block aur har step ke tool cards",
+            "Approval cards: bada kaam karne se pehle Confirm/Cancel",
+            "Number labels aur screen-aware agent",
+            "Workflow replay aur floating bubble panel"
+        ),
         "1.3.0" to listOf(
             "Multi-step agent engine: plan banakar step-by-step kaam",
             "YouTube par search karke pehle video par comment wala scripted flow",

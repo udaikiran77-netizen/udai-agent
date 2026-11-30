@@ -62,6 +62,27 @@ object Prefs {
     fun setVoiceLang(ctx: Context, lang: String) =
         prefs(ctx).edit().putString("voice_lang", lang).apply()
 
+    /** App UI language: "en" or "hi" — v3.0: sach mein poora interface badalta hai. */
+    fun appLang(ctx: Context): String =
+        prefs(ctx).getString("app_lang", "en") ?: "en"
+
+    fun setAppLang(ctx: Context, lang: String) =
+        prefs(ctx).edit().putString("app_lang", lang).apply()
+
+    /** Chosen TTS voice name, or "" = auto (best available). */
+    fun ttsVoice(ctx: Context): String =
+        prefs(ctx).getString("tts_voice", "") ?: ""
+
+    fun setTtsVoice(ctx: Context, name: String) =
+        prefs(ctx).edit().putString("tts_voice", name).apply()
+
+    /** Auto-picked best model id for the saved key ("" = abhi pick nahi hua). */
+    fun autoModel(ctx: Context): String =
+        prefs(ctx).getString("auto_model", "") ?: ""
+
+    fun setAutoModel(ctx: Context, id: String) =
+        prefs(ctx).edit().putString("auto_model", id).apply()
+
     fun autoUpdate(ctx: Context): Boolean =
         prefs(ctx).getBoolean("auto_update", true)
 

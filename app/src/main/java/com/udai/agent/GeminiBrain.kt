@@ -33,6 +33,11 @@ sealed class PlanResult {
     data class Error(val message: String) : PlanResult()
 }
 
+sealed class PickResult {
+    data class Ok(val id: String, val display: String) : PickResult()
+    data class Error(val message: String) : PickResult()
+}
+
 /**
  * Free-form command brain (agent loop: LLM picks ONE tool + param, app executes).
  * v2 fixes over v1: key sent via header, model fallback chain, and REAL error
@@ -41,6 +46,63 @@ sealed class PlanResult {
 object GeminiBrain {
 
     private val MODELS = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
+
+    /** Model chain: user ki explicit choice sabse pehle; "Auto" par auto-picked model, phir fallbacks. */
+    private fun chainFor(modelPref: String, autoModel: String): List<String> {
+        if (modelPref != "Auto") return listOf(modelPref)
+        val out = ArrayList<String>()
+        if (autoModel.isNotBlank()) out.add(autoModel)
+        for (m in MODELS) if (m !in out) out.add(m)
+        return out
+    }
+
+    /** App language ke hisaab se reply ki bhasha — v3.0 mein language setting sach mein kaam karti hai. */
+    private fun langLine(lang: String): String =
+        if (lang == "en") "\nIMPORTANT: The app language is English. Write every \"reply\" field in English only."
+        else "\nIMPORTANT: The app language is Hindi. Write every \"reply\" field in Hindi mixed with English (Hinglish)."
+
+    /**
+     * AUTO MODEL PICK (v3.0): key ke saare live models check karke sabse
+     * tez + reliable chat model khud chunta hai aur ek chhoti call se
+     * verify bhi karta hai. User ko model ghante ki tension khatam.
+     */
+    suspend fun autoPick(apiKey: String): PickResult {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return PickResult.Error("Pehle API key daalo.")
+        val listed = when (val r = listModels(key)) {
+            is ModelsResult.Ok -> r.models
+            is ModelsResult.Error -> return PickResult.Error(r.message)
+        }
+        fun score(id: String): Int {
+            val s = id.lowercase()
+            if (s.contains("embedding") || s.contains("image") || s.contains("tts") ||
+                s.contains("audio") || s.contains("robotics") || s.contains("computer-use") ||
+                s.contains("aqa") || s.contains("learnlm")) return -1000
+            var v = 0
+            if (s.contains("flash")) v += 100                 // tez = agent ke liye best
+            if (s.contains("2.5")) v += 30
+            if (s.contains("2.0")) v += 20
+            if (s.contains("lite")) v += 10
+            if (s.contains("pro")) v -= 40                    // pro slow + mehenga padta hai
+            if (s.contains("preview") || s.contains("exp")) v -= 50
+            if (s.contains("thinking")) v -= 20
+            return v
+        }
+        val ranked = listed
+            .map { it to score(it.first) }
+            .filter { it.second > -500 }
+            .sortedByDescending { it.second }
+        if (ranked.isEmpty()) return PickResult.Error("Is key par koi usable chat model nahi mila.")
+        // Top 3 candidates ko asal mein test karo — pehla jo jawab de wahi pick.
+        for ((pair, _) in ranked.take(3)) {
+            val (id, display) = pair
+            when (callModel(id, key, "Reply with exactly: OK")) {
+                is CallOutcome.Success -> return PickResult.Ok(id, display)
+                is CallOutcome.Failure -> { /* next candidate */ }
+            }
+        }
+        return PickResult.Error("Models mile lekin koi jawab nahi de raha — thodi der baad phir try karo.")
+    }
 
     private const val SYSTEM = """
 You are the brain of a Hindi/English phone assistant agent. The user gives a command.
@@ -54,7 +116,7 @@ Allowed actions:
 - whatsapp_chat (param = contact name)
 - alarm (param = like "7 pm" or "6:30 am")
 - timer (param = like "5 minute")
-- torch_on, torch_off, volume_up, volume_down, time, date, battery, screenshot, read_screen, scroll_down, scroll_up (param = "")
+- torch_on, torch_off, volume_up, volume_down, time, date, battery, device_info, screenshot, read_screen, scroll_down, scroll_up (param = "")
 - tap_text (param = exact visible label on screen to tap)
 - type_text (param = text to type into the focused/open text field)
 - tap_number (param = the number shown on screen labels, only when number labels are on)
@@ -77,13 +139,13 @@ Reply with ONLY a JSON object, no markdown, no extra text. One of these forms:
 {"action": "answer", "param": "", "reply": "short answer in Hindi mixed English, max 2 lines"}
 """
 
-    suspend fun decide(command: String, apiKey: String, modelPref: String = "Auto"): BrainResult {
+    suspend fun decide(command: String, apiKey: String, modelPref: String = "Auto", autoModel: String = "", lang: String = "hi"): BrainResult {
         val key = apiKey.trim()
         if (key.isEmpty()) return BrainResult.Error("API key khaali hai — App Preferences mein Gemini key daalo.")
-        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
+        val models = chainFor(modelPref, autoModel)
         var lastError = "Network error"
         for (model in models) {
-            when (val r = callModel(model, key, SYSTEM + "\n\nUser command: " + command)) {
+            when (val r = callModel(model, key, SYSTEM + langLine(lang) + "\n\nUser command: " + command)) {
                 is CallOutcome.Success -> {
                     val out = r.text
                     val start = out.indexOf('{'); val end = out.lastIndexOf('}')
@@ -121,13 +183,15 @@ Reply with ONLY a JSON object, no markdown, no extra text. One of these forms:
         command: String,
         screenActionsText: String,
         apiKey: String,
-        modelPref: String = "Auto"
+        modelPref: String = "Auto",
+        autoModel: String = "",
+        lang: String = "hi"
     ): BrainResult {
         val key = apiKey.trim()
         if (key.isEmpty()) return BrainResult.Error("API key khaali hai — App Preferences mein Gemini key daalo.")
-        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
+        val models = chainFor(modelPref, autoModel)
         var lastError = "Network error"
-        val prompt = SCREEN_SYSTEM +
+        val prompt = SCREEN_SYSTEM + langLine(lang) +
             "\n\nCurrent screen actions:\n" + screenActionsText +
             "\n\nUser command: " + command
         for (model in models) {
@@ -188,13 +252,13 @@ Rules: keep plans short (max 8 steps). To comment on a YouTube video: youtube_se
 """
 
     /** Multi-step plan banata hai — phir StepExecutor use chalata hai. */
-    suspend fun plan(command: String, apiKey: String, modelPref: String = "Auto"): PlanResult {
+    suspend fun plan(command: String, apiKey: String, modelPref: String = "Auto", autoModel: String = "", lang: String = "hi"): PlanResult {
         val key = apiKey.trim()
         if (key.isEmpty()) return PlanResult.Error("API key khaali hai — App Preferences mein Gemini key daalo.")
-        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
+        val models = chainFor(modelPref, autoModel)
         var lastError = "Network error"
         for (model in models) {
-            when (val r = callModel(model, key, PLAN_SYSTEM + "\n\nUser task: " + command)) {
+            when (val r = callModel(model, key, PLAN_SYSTEM + langLine(lang) + "\n\nUser task: " + command)) {
                 is CallOutcome.Success -> {
                     val out = r.text
                     val start = out.indexOf('{'); val end = out.lastIndexOf('}')
@@ -286,10 +350,10 @@ Rules: keep plans short (max 8 steps). To comment on a YouTube video: youtube_se
     }
 
     /** Tiny connectivity test for the Preferences screen — tests the SELECTED model. */
-    suspend fun test(apiKey: String, modelPref: String = "Auto"): BrainResult {
+    suspend fun test(apiKey: String, modelPref: String = "Auto", autoModel: String = ""): BrainResult {
         val key = apiKey.trim()
         if (key.isEmpty()) return BrainResult.Error("Pehle API key daalo.")
-        val models = if (modelPref == "Auto") MODELS else listOf(modelPref)
+        val models = chainFor(modelPref, autoModel)
         var lastError = "Koi model jawab nahi de raha — thodi der baad phir try karo."
         for (model in models) {
             when (val r = callModel(model, key, "Reply with exactly: OK")) {

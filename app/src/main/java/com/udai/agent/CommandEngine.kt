@@ -161,6 +161,13 @@ object CommandEngine {
             val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             return AgentResult("Battery hai $level percent")
         }
+        // --- Device info / settings peek (v3.0): phone ke andar ki jaankari, bina AI ke turant ---
+        if (low.contains("device info") || low.contains("phone ki jaankari") || low.contains("phone ki jankari") ||
+            low.contains("phone ke baare mein") || low.contains("settings batao") || low.contains("mera phone kaisa") ||
+            low.contains("phone info") || low.contains("device ki jaankari")
+        ) {
+            return AgentResult(deviceInfo(ctx), action = "Device info")
+        }
 
         // --- Back / home / recents / notifications via accessibility ---
         if (low == "back" || low.contains("peeche jao") || low.contains("wapas jao")) {
@@ -209,6 +216,47 @@ object CommandEngine {
     }
 
     /** Executes an action chosen by the Gemini brain. */
+    /** Phone ke andar jhaank kar asal settings/state padhta hai — sab local, koi AI call nahi. */
+    private fun deviceInfo(ctx: Context): String {
+        val sb = StringBuilder()
+        sb.append("📱 ").append(android.os.Build.MANUFACTURER).append(" ").append(android.os.Build.MODEL)
+            .append(" • Android ").append(android.os.Build.VERSION.RELEASE)
+            .append(" (SDK ").append(android.os.Build.VERSION.SDK_INT).append(")\n")
+        try {
+            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val charging = bm.isCharging
+            sb.append("🔋 Battery: ").append(level).append("%")
+                .append(if (charging) " (charging)" else "").append("\n")
+        } catch (e: Exception) { }
+        try {
+            val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            val freeGb = stat.availableBytes / (1024.0 * 1024 * 1024)
+            val totalGb = stat.totalBytes / (1024.0 * 1024 * 1024)
+            sb.append("💾 Storage: ").append(String.format(Locale.ENGLISH, "%.1f GB free / %.0f GB", freeGb, totalGb)).append("\n")
+        } catch (e: Exception) { }
+        try {
+            val bright = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+            if (bright >= 0) sb.append("🔆 Brightness: ").append(bright).append("/255\n")
+        } catch (e: Exception) { }
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            sb.append("🔊 Media volume: ").append(vol).append("/").append(max).append("\n")
+        } catch (e: Exception) { }
+        try {
+            @Suppress("DEPRECATION")
+            val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+            sb.append("📶 Wi-Fi: ").append(if (wm.isWifiEnabled) "ON" else "OFF").append("\n")
+        } catch (e: Exception) { }
+        val pkg = try { AgentAccessibilityService.instance?.currentPackage() } catch (e: Exception) { null }
+        if (!pkg.isNullOrBlank() && pkg != ctx.packageName) {
+            sb.append("🪟 Abhi khuli app: ").append(pkg.substringAfterLast('.')).append("\n")
+        }
+        return sb.toString().trim()
+    }
+
     fun executeAction(ctx: Context, action: String, param: String): AgentResult {
         return when (action) {
             "open_app" -> {
@@ -245,6 +293,7 @@ object CommandEngine {
                 val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                 AgentResult("Battery hai " + bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " percent")
             }
+            "device_info" -> AgentResult(deviceInfo(ctx), action = "Device info")
             else -> AgentResult("Ye kaam abhi main nahi kar sakta")
         }
     }
