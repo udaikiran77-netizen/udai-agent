@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -776,8 +777,20 @@ fun AgentContent(
                 title = { Text(if (info != null) "Naya update: v${info.version}" else "Update") },
                 text = {
                     Column {
-                        if (info != null && info.notes.isNotBlank()) {
-                            Text(info.notes.take(400), fontSize = 13.sp)
+                        if (info != null) {
+                            val bullets = remember(info.version) {
+                                WhatsNew.bulletsFromNotes(info.notes).ifEmpty { WhatsNew.currentBullets }
+                            }
+                            Text("What's new in v${info.version}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            Column(
+                                Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())
+                            ) {
+                                bullets.forEach { b ->
+                                    Text("•  $b", fontSize = 13.sp)
+                                    Spacer(Modifier.height(3.dp))
+                                }
+                            }
                             Spacer(Modifier.height(8.dp))
                         }
                         if (updateProgress != null) {
@@ -1288,6 +1301,7 @@ fun PreferencesScreen(
     var autoUpdate by remember { mutableStateOf(Prefs.autoUpdate(ctx)) }
     var approvalMode by remember { mutableStateOf(Prefs.approvalMode(ctx)) }
     var numbersOn by remember { mutableStateOf(NumberLabels.isEnabled()) }
+    var showWhatsNew by remember { mutableStateOf(false) }
     val workflowCount = remember { WorkflowStore.count(ctx) }
     val lastCheck = Prefs.lastUpdateCheck(ctx)
     val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
@@ -1572,6 +1586,13 @@ fun PreferencesScreen(
                         color = Color.White
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                TextButton(
+                    onClick = { showWhatsNew = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("What's new — is version mein kya badla", color = accent)
+                }
             }
         }
 
@@ -1583,6 +1604,35 @@ fun PreferencesScreen(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
+    }
+
+    if (showWhatsNew) {
+        AlertDialog(
+            onDismissRequest = { showWhatsNew = false },
+            title = { Text("What's new / Version history") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())
+                ) {
+                    WhatsNew.history.forEach { (version, bullets) ->
+                        Text(
+                            if (version == BuildConfig.VERSION_NAME) "v$version (ye wala version)"
+                            else "v$version",
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        bullets.forEach { b ->
+                            Text("•  $b", fontSize = 13.sp)
+                            Spacer(Modifier.height(3.dp))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showWhatsNew = false }) { Text("Band karo") }
+            }
+        )
     }
 }
 
