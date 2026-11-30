@@ -27,6 +27,9 @@ object UpdateManager {
     private const val LATEST_URL =
         "https://api.github.com/repos/udaikiran77-netizen/udai-agent/releases/latest"
 
+    private const val CHANGELOG_URL =
+        "https://raw.githubusercontent.com/udaikiran77-netizen/udai-agent/main/CHANGELOG.md"
+
     /** Returns release info if a NEWER version exists, else null. Throws on network error. */
     suspend fun checkLatest(): ReleaseInfo? = withContext(Dispatchers.IO) {
         val conn = URL(LATEST_URL).openConnection() as HttpURLConnection
@@ -59,7 +62,25 @@ object UpdateManager {
             }
         }
         val url = apkUrl ?: return@withContext null
-        ReleaseInfo(tag, root.optString("body", ""), url, size)
+        var notes = root.optString("body", "")
+        if (WhatsNew.bulletsFromNotes(notes).isEmpty()) {
+            // Release body placeholder hai to repo ke CHANGELOG.md se is version ke notes lo.
+            notes = fetchChangelogNotes(tag).ifBlank { notes }
+        }
+        ReleaseInfo(tag, notes, url, size)
+    }
+
+    /** CHANGELOG.md (repo, main branch) se version ka section laata hai; fail ho to khaali. */
+    private fun fetchChangelogNotes(version: String): String {
+        return try {
+            val conn = URL(CHANGELOG_URL).openConnection() as HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            if (conn.responseCode !in 200..299) return ""
+            WhatsNew.sectionFor(conn.inputStream.bufferedReader().readText(), version)
+        } catch (e: Exception) {
+            ""
+        }
     }
 
     private fun isNewer(remote: String, local: String): Boolean {
