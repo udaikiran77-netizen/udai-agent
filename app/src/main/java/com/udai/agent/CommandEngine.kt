@@ -56,6 +56,19 @@ object CommandEngine {
         val cmd = raw.trim()
         val low = cmd.lowercase(Locale.ROOT)
 
+        // --- Number labels (Voice Access layer, v2.0) ---
+        if (low.contains("numbers dikhao") || low.contains("show numbers") || low.contains("number dikhao") ||
+            low.contains("numbers on") || low == "numbers"
+        ) {
+            return numbers(true)
+        }
+        if (low.contains("numbers band") || low.contains("hide numbers") || low.contains("numbers off") ||
+            low.contains("number band")
+        ) {
+            return numbers(false)
+        }
+        tapNumberFromCommand(low)?.let { return tapNumber(it) }
+
         // --- Screen tools (FoneClaw-style) ---
         if (low.contains("screenshot") || low.contains("screen shot") || low.contains("photo kheench") && low.contains("screen")) {
             return screenshot()
@@ -149,13 +162,26 @@ object CommandEngine {
             return AgentResult("Battery hai $level percent")
         }
 
-        // --- Back / home via accessibility ---
+        // --- Back / home / recents / notifications via accessibility ---
         if (low == "back" || low.contains("peeche jao") || low.contains("wapas jao")) {
             return AgentResult(globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK, "Back kar diya"))
         }
         if (low == "home" || low.contains("home jao") || low.contains("ghar jao")) {
             return AgentResult(globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME, "Home par aa gaye"))
         }
+        if (low.contains("recent")) {
+            return AgentResult(globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS, "Recent apps khol diye"), action = "Recents")
+        }
+        if (low.contains("notification")) {
+            return AgentResult(globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "Notifications khol di"), action = "Notifications")
+        }
+        if (low.contains("quick setting")) {
+            return AgentResult(globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, "Quick settings khol di"), action = "Quick Settings")
+        }
+
+        // --- Tap a visible label / type text (deterministic screen layer) ---
+        tapLabelFromCommand(low)?.let { return tapLabel(it) }
+        typeTextFromCommand(cmd)?.let { return typeInto(it) }
 
         // --- Website ---
         val urlMatch = Regex("([a-z0-9-]+\\.(com|in|org|net|io|co)(\\.[a-z]{2})?)").find(low)
@@ -205,6 +231,14 @@ object CommandEngine {
             "read_screen" -> readScreen()
             "scroll_down" -> scroll(true)
             "scroll_up" -> scroll(false)
+            "tap_text" -> tapLabel(param)
+            "type_text" -> typeInto(param)
+            "tap_number" -> param.toIntOrNull()?.let { tapNumber(it) }
+                ?: AgentResult("Number samajh nahi aaya")
+            "show_numbers" -> numbers(true)
+            "hide_numbers" -> numbers(false)
+            "recents" -> AgentResult(globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS, "Recent apps khol diye"), action = "Recents")
+            "notifications" -> AgentResult(globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "Notifications khol di"), action = "Notifications")
             "time" -> AgentResult("Abhi time hai " + SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date()))
             "date" -> AgentResult("Aaj hai " + SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.ENGLISH).format(Date()))
             "battery" -> {
@@ -221,7 +255,7 @@ object CommandEngine {
         val svc = AgentAccessibilityService.instance
             ?: return AgentResult("Screenshot ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
         svc.takeScreenshot()
-        return AgentResult("Screenshot le liya — Gallery ke 'UdaiAgent' folder mein milega", action = "Screenshot liya")
+        return AgentResult("Screenshot le liya — Gallery ke 'PhoneAgent' folder mein milega", action = "Screenshot liya")
     }
 
     private fun readScreen(): AgentResult {
@@ -239,6 +273,83 @@ object CommandEngine {
         return AgentResult(
             if (ok) (if (down) "Neeche scroll kar diya" else "Upar scroll kar diya") else "Scroll nahi ho paya",
             action = if (ok) "Scroll" else null
+        )
+    }
+
+    // ---------- Voice Access layer helpers (v2.0) ----------
+
+    /** Anchored number-tap patterns: "tap 5", "5 dabao", "number 5 dabao". */
+    private fun tapNumberFromCommand(low: String): Int? {
+        Regex("^(?:tap|press|click|dabao)\\s+(?:number\\s+)?(\\d{1,3})$").find(low)
+            ?.let { return it.groupValues[1].toIntOrNull() }
+        Regex("^(?:number|no\\.?|num)\\s*(\\d{1,3})(?:\\s*(?:dabao|tap|press))?$").find(low)
+            ?.let { return it.groupValues[1].toIntOrNull() }
+        Regex("^(\\d{1,3})\\s*(?:dabao|tap karo|press karo)$").find(low)
+            ?.let { return it.groupValues[1].toIntOrNull() }
+        return null
+    }
+
+    /** "tap Settings" / "Settings dabao" / "Settings par tap karo" -> "Settings" */
+    private fun tapLabelFromCommand(low: String): String? {
+        Regex("^(?:tap|press|click)\\s+(.+)$").find(low)?.let {
+            return it.groupValues[1]
+                .removePrefix("karo ")
+                .removeSuffix(" karo").removeSuffix(" kar").trim()
+        }
+        Regex("^(.+?)\\s+(?:dabao|par tap karo|ko dabao|tap karo)$").find(low)?.let {
+            return it.groupValues[1].trim()
+        }
+        return null
+    }
+
+    /** "likho Hello" / "type Hello" -> "Hello" (original case preserved). */
+    private fun typeTextFromCommand(cmd: String): String? {
+        val m = Regex("(?i)^(likho|type karo|type)\\s+(.+)$").find(cmd.trim()) ?: return null
+        return m.groupValues[2].trim().ifBlank { null }
+    }
+
+    private fun numbers(on: Boolean): AgentResult {
+        val svc = AgentAccessibilityService.instance
+            ?: return AgentResult("Number labels ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
+        NumberLabels.setEnabled(svc, on)
+        return AgentResult(
+            if (on) "Number labels ON — screen ke har tappable item par number dikh raha hai. Ab bolo: '5 dabao'"
+            else "Number labels band kar diye",
+            action = if (on) "Numbers ON" else "Numbers OFF"
+        )
+    }
+
+    private fun tapNumber(n: Int): AgentResult {
+        val svc = AgentAccessibilityService.instance
+            ?: return AgentResult("Number dabane ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
+        if (!NumberLabels.isEnabled()) NumberLabels.setEnabled(svc, true)
+        val ok = NumberLabels.tapNumber(svc, n)
+        return AgentResult(
+            if (ok) "Number $n daba diya" else "Number $n wala item is screen par nahi mila",
+            action = if (ok) "Tap #$n" else null
+        )
+    }
+
+    private fun tapLabel(label: String): AgentResult {
+        val svc = AgentAccessibilityService.instance
+            ?: return AgentResult("Tap karne ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
+        val clean = label.trim()
+        if (clean.isBlank()) return AgentResult("Kis par tap karun? Label bolo, jaise: 'Settings dabao'")
+        val ok = svc.tapByText(clean)
+        return AgentResult(
+            if (ok) "'$clean' daba diya" else "Screen par '$clean' nahi mila",
+            action = if (ok) "Tap • $clean" else null
+        )
+    }
+
+    private fun typeInto(text: String): AgentResult {
+        val svc = AgentAccessibilityService.instance
+            ?: return AgentResult("Likhne ke liye Screen Control (Accessibility) ON karo — App Preferences se.")
+        if (text.isBlank()) return AgentResult("Kya likhun? Text bolo, jaise: 'likho Hello'")
+        val ok = svc.typeText(text)
+        return AgentResult(
+            if (ok) "Likh diya: $text" else "Koi text field nahi mila — pehle field par tap karo",
+            action = if (ok) "Type • ${text.take(18)}" else null
         )
     }
 
